@@ -70,6 +70,12 @@ MIN_SYNTHETIC_SIGMA_Y = 2.0
 DEFAULT_SYNTHETIC_SIGMA_X = 10.0
 DEFAULT_SYNTHETIC_SIGMA_Y = 6.0
 DEFAULT_SYNTHETIC_AMPLITUDE = 5000.0
+# Divisors used to auto-derive synthetic Gaussian sigmas from the equator (i0)
+# and first-layer-line (m1) positions when no explicit sigma is supplied. See
+# QuadrantFolder._ensure_synthetic_gaussian_params. Overridable via the
+# "sigma_x_div" / "sigma_y_div" processing flags.
+DEFAULT_SIGMA_X_DIV = 5.0
+DEFAULT_SIGMA_Y_DIV = 10.0
 
 DEFAULT_WEIGHT_MSE = 0.01
 DEFAULT_WEIGHT_NEG_SYN = 0.05
@@ -156,9 +162,10 @@ def build_default_flags() -> Dict[str, Any]:
     #   - bin_theta / bin_theta_out: still exposed in the UI (thetabinCB /
     #     thetaBinOutCB combos) for compatibility, but QuadrantFolder.process()
     #     does not consume them anywhere; do NOT include them here.
-    #   - amp / sigma_x_div / sigma_y_div: orphaned old names. QuadrantFolder
-    #     reads synthetic_amplitude / synthetic_sigma_x / synthetic_sigma_y
+    #   - amp: orphaned old name. QuadrantFolder reads synthetic_amplitude
     #     instead (see QuadrantFolder.evaluateResult and _ensure_synthetic_*).
+    # sigma_x_div / sigma_y_div override the divisors QuadrantFolder uses to
+    # auto-derive synthetic sigmas from i0 / m1 (see _ensure_synthetic_*).
     flags: Dict[str, Any] = {
         "bgsub": "None",
         "cirmin": DEFAULT_PIXEL_MIN,
@@ -184,6 +191,10 @@ def build_default_flags() -> Dict[str, Any]:
         "optimize": False,
         "optimize_each_image": False,
         "save_metrics_to_csv": False,
+        # When False, processing still writes the CSV outputs but skips
+        # writing the per-image .tif files (folded result + bg.tif).
+        # Defaults to True so existing runs keep emitting tif patterns.
+        "save_patterns": True,
         "methods": list(DEFAULT_OPTIMIZATION_METHODS),
         "steps": parse_optimization_steps(DEFAULT_OPTIMIZATION_STEPS),
         "early_stop": DEFAULT_EARLY_STOP,
@@ -232,6 +243,8 @@ def build_default_flags() -> Dict[str, Any]:
         "equator_center_beam_width": DEFAULT_EQUATOR_CENTER,
         "m1": DEFAULT_LAYER_SPACING,
         "layer_line_width": DEFAULT_LAYER_WIDTH,
+        "sigma_x_div": DEFAULT_SIGMA_X_DIV,
+        "sigma_y_div": DEFAULT_SIGMA_Y_DIV,
     }
 
     return flags

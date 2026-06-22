@@ -431,6 +431,9 @@ def main(arguments=None):
         i = 3
         settingspath = "empty"
         output_dir = None
+        # --num-images: optional cap on how many patterns to process in a
+        # folder/HDF5 batch run. None (default) processes every image.
+        num_images = None
         while i < len(arguments):
             if arguments[i] == "-s":
                 inputsetting = True
@@ -447,6 +450,18 @@ def main(arguments=None):
             elif arguments[i] == "-o" or arguments[i] == "--output-dir":
                 i = i + 1
                 output_dir = arguments[i]
+            elif arguments[i] == "--num-images":
+                i = i + 1
+                try:
+                    num_images = int(arguments[i])
+                except (IndexError, ValueError):
+                    print("--num-images requires an integer value")
+                    run = False
+                    break
+                if num_images <= 0:
+                    print("--num-images must be a positive integer")
+                    run = False
+                    break
             elif arguments[i] == "-i" or arguments[i] == "-f":
                 is_file = arguments[i] == "-i"
                 i = i + 1
@@ -474,7 +489,12 @@ def main(arguments=None):
                 max_procs = min(8, (cpu_count() - 2) // 3)
                 imgList = os.listdir(filename) if not is_file else [filename]
                 imgList.sort()
+                # Number of patterns dispatched so far; used to honor the
+                # optional --num-images cap (None means process all).
+                processed = 0
                 for image in imgList:
+                    if num_images is not None and processed >= num_images:
+                        break
                     file_name = (
                         os.path.join(filename, image) if not is_file else filename
                     )
@@ -495,11 +515,14 @@ def main(arguments=None):
                             )
                             procs.append(proc)
                             proc.start()
+                            processed += 1
                         elif ext in h5_types:
                             hdir_path, himgList, _, hfileList, _ = getImgFiles(
                                 str(file_name), headless=True
                             )
                             for ind in range(len(himgList)):
+                                if num_images is not None and processed >= num_images:
+                                    break
                                 print("filename is", himgList[ind])
                                 proc = Process(
                                     target=QuadrantFoldingh,
@@ -519,6 +542,7 @@ def main(arguments=None):
                                 )
                                 procs.append(proc)
                                 proc.start()
+                                processed += 1
                                 if len(procs) >= max_procs:
                                     for proc in procs:
                                         proc.join()

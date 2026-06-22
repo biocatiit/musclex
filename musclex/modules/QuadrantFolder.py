@@ -1252,8 +1252,13 @@ class QuadrantFolder:
         return mask
 
     def _ensure_synthetic_gaussian_params(self, fullImg, i0, m1, i1=None):
-        SIGMA_X_DIV = 5.0
-        SIGMA_Y_DIV = 10.0
+        # Divisors for auto-deriving sigmas; overridable via processing flags.
+        sigma_x_div = float(self.info.get("sigma_x_div", 0.0) or 0.0)
+        if sigma_x_div <= 0.0:
+            sigma_x_div = float(qf_defaults.DEFAULT_SIGMA_X_DIV)
+        sigma_y_div = float(self.info.get("sigma_y_div", 0.0) or 0.0)
+        if sigma_y_div <= 0.0:
+            sigma_y_div = float(qf_defaults.DEFAULT_SIGMA_Y_DIV)
         min_amp = float(qf_defaults.MIN_SYNTHETIC_AMPLITUDE)
         min_sig_x = float(qf_defaults.MIN_SYNTHETIC_SIGMA_X)
         min_sig_y = float(qf_defaults.MIN_SYNTHETIC_SIGMA_Y)
@@ -1277,9 +1282,9 @@ class QuadrantFolder:
         sigma_x = float(self.info.get("synthetic_sigma_x", 0.0))
         sigma_y = float(self.info.get("synthetic_sigma_y", 0.0))
         if sigma_x <= 0.0:
-            sigma_x = i0 / SIGMA_X_DIV / (2 * np.sqrt(2 * np.log(2)))
+            sigma_x = i0 / sigma_x_div / (2 * np.sqrt(2 * np.log(2)))
         if sigma_y <= 0.0:
-            sigma_y = m1 / SIGMA_Y_DIV / (2 * np.sqrt(2 * np.log(2)))
+            sigma_y = m1 / sigma_y_div / (2 * np.sqrt(2 * np.log(2)))
 
         sigma_x = max(min_sig_x, sigma_x)
         sigma_y = max(min_sig_y, sigma_y)

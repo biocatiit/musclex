@@ -139,6 +139,13 @@ QF_SPECIAL_KEYS = frozenset(
 # without complaining, while calibration consumers (Calibration
 # Settings dialog, EquatorWindow, etc.) still find them via their
 # own code paths.
+#
+# 'sigma_x_div' / 'sigma_y_div' are backend-only processing overrides
+# for the synthetic-Gaussian sigma divisors (see qf_defaults and
+# QuadrantFolder._ensure_synthetic_gaussian_params). 'save_patterns'
+# (default True) gates whether the per-image .tif files are written.
+# These have no GUI widget, so the GUI load-path skips them, but
+# headless still applies them via getFlags() -> flags.update(qfsettings.json).
 QF_SKIP_KEYS = frozenset(
     {
         "orientation_model",
@@ -163,6 +170,9 @@ QF_SKIP_KEYS = frozenset(
         "radius",
         "type",
         "beam_energy",
+        "sigma_x_div",
+        "sigma_y_div",
+        "save_patterns",
     }
 )
 
