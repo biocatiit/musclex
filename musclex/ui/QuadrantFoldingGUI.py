@@ -5782,7 +5782,12 @@ class QuadrantFoldingGUI(BaseGUI):
 
                 self.saveErrors[qf.img_name] = traceback.format_exc()
 
-        self.saveBackground(quad_fold=qf)
+        if full_process:
+            self.saveBackground(quad_fold=qf)
+            # synthetic_data/synthetic_mask are now saved directly inside
+            # QuadrantFolder.createArtificialData() every time they're
+            # recomputed (full process or live preview), so no extra call
+            # is needed here.
 
     def saveBackground(self, quad_fold=None):
         """

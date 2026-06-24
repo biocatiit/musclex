@@ -1406,6 +1406,23 @@ class QuadrantFolder:
             self.imgCache["avg_fold"] + syn_data_top_left
         )
 
+        # TEMPORARY: dump synthetic data/mask every time they're recomputed,
+        # next to the evaluation mask tif. Remove this later.
+        try:
+            syn_path = fullPath(self.output_dir, os.path.join("qf_results", "synthetic"))
+            createFolder(syn_path)
+            syn_data = self.imgCache["synthetic_data"]
+            syn_mask = self.imgCache["synthetic_mask"]
+            if self.info.get("rotate"):
+                syn_data = np.rot90(syn_data)
+                syn_mask = np.rot90(syn_mask)
+            data_path = fullPath(syn_path, self.img_name + ".syn.tif")
+            mask_path = fullPath(syn_path, self.img_name + ".syn_mask.tif")
+            fabio.tifimage.tifimage(data=syn_data.astype("float32")).write(data_path)
+            fabio.tifimage.tifimage(data=syn_mask.astype("float32")).write(mask_path)
+        except Exception as e:
+            print(f"Failed to save synthetic data: {e}")
+
     def calculateAvgFold(self):
         """
         Calculate an average fold for 1-4 quadrants. Quadrants are
