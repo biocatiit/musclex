@@ -360,29 +360,25 @@ class QuadrantFoldingh:
         :param save_patterns: when False, skip writing the bg.tif file but
             still record the background sum in background_sum.csv.
         """
-        info = self.quadFold.info
-        result = self.quadFold.imgCache["BgSubFold"]
-        # avg_fold lives in imgCache, not info (matches QuadrantFoldingGUI.saveBackground).
-        avg_fold = self.quadFold.imgCache.get("avg_fold", None)
-        if avg_fold is None:
-            # On the fast-path BgSubFold / avg_fold are not reconstructed; bg.tif
-            # from a previous session is still on disk so nothing to save here.
-            return
-
         total_inten = self.quadFold.getBackgroundSum()
         if total_inten is None:
             return
 
         filename = self.imgList[self.currentFileNumber]
         bg_path = fullPath(self.output_dir, os.path.join("qf_results", "bg"))
-        result_path = fullPath(bg_path, filename + ".bg.tif")
 
         # create bg folder
         createFolder(bg_path)
-        resultImg = resultImg.astype("float32")
-        if save_patterns:
-            # imsave(result_path, resultImg)
-            fabio.tifimage.tifimage(data=resultImg).write(result_path)
+
+        # Slow-path only: (re)write the background image tif. On the fast-path
+        # the BG-sub intermediates were never reconstructed, so the previous
+        # session's bg.tif is left in place and only the cached sum is recorded.
+        resultImg = self.quadFold.getSubtractedBackgroundImage()
+        if save_patterns and resultImg is not None:
+            result_path = fullPath(bg_path, filename + ".bg.tif")
+            # filename may contain a relative folder in a multi-folder batch.
+            createFolder(os.path.dirname(result_path))
+            fabio.tifimage.tifimage(data=resultImg.astype("float32")).write(result_path)
 
         csv_path = join(bg_path, "background_sum.csv")
         if self.csv_bg is None:
