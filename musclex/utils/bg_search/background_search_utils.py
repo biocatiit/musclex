@@ -5,7 +5,7 @@ method_bounds = {
         "degree": [0.5, 2],  # degree of polynomial fit
     },
     "Circularly-symmetric": {
-        "smooth": [1, 50],  # any positive number (larger numbers means more smoothing)
+        "smooth": [0.1, 50],  # any positive number (larger numbers means more smoothing)
         "tension": [1, 5],
         "radial_bin": [2, 200],  # in pixels
         "cirmin": [0, 5],  # in pixels
@@ -55,14 +55,14 @@ method_params = {
         "degree": 1,
     },
     "Circularly-symmetric": {
-        "smooth": 1,  # [0, 200] any positive number (larger numbers means more smoothing)
+        "smooth": 0.1,  # [0.1, 200] any positive number (larger numbers means more smoothing)
         "tension": 1,  # NOT used. set as 1.
         "radial_bin": 10,  # in pixels # 2-500
         "cirmin": 0,  # in pixels 0-24
         "cirmax": 25,  # in pixels 25-50
     },
     "White-top-hats": {
-        "tophat": 70,
+        "tophat": 50,
     },
     # multiple parameters
     "Roving Window": {
@@ -76,12 +76,12 @@ method_params = {
         "cirmax": 25,  # in %
     },
     "Smoothed-Gaussian": {
-        "fwhm": 10,  # in pixels
-        "cycles": 100,
+        "fwhm": 15,  # in pixels
+        "cycles": 250,
     },
     "Smoothed-BoxCar": {
-        "boxcar_x": 10,
-        "boxcar_y": 10,
-        "cycles": 100,
+        "boxcar_x": 15,
+        "boxcar_y": 15,
+        "cycles": 250,
     },
 }

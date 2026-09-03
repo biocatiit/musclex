@@ -127,7 +127,7 @@ BG_METHODS = [
 ]
 OPTIMIZATION_METHODS = BG_METHODS[:]  # Include all methods for optimization
 DEFAULT_OPTIMIZATION_METHODS = ["White-top-hats", "Smoothed-Gaussian"]
-DEFAULT_OPTIMIZATION_STEPS = "100, 50, 25, 10, 5, 3, 1"
+DEFAULT_OPTIMIZATION_STEPS = "100, 50, 25, 10, 5, 3, 1, 0.1"
 
 
 def parse_optimization_steps(raw: str | None = None) -> List[float]:

@@ -1521,6 +1521,16 @@ def optimize(method, **kwargs):
     param_names = list(method_params[method].keys())
     for param_idx in param_order:
         param_name = param_names[param_idx]
+        # Whether this parameter's own default is an int (e.g. win_size_x,
+        # cycles, fwhm, ...) vs a float (e.g. Circularly-symmetric's smooth,
+        # which defaults to 0.1). Mirrors the same type check
+        # `_resolve_initial_params` uses. Integer-typed params get their
+        # values fed into range()/np.zeros() sizing downstream (see
+        # applyRovingWindowBGSub, applySmoothedBGSub) and will raise
+        # TypeError if handed a non-integer -- so a fractional step (e.g.
+        # the 0.1 step added for smooth) must be skipped for them rather
+        # than producing fractional candidates.
+        param_is_int = isinstance(method_params[method][param_name], int)
         if timed_out:
             log(f"[DECISION] Skipping param_idx={param_idx} ({param_name}): search already timed out.")
             break
@@ -1534,6 +1544,11 @@ def optimize(method, **kwargs):
         done = False  # per-parameter early exit (early_stop / max_iterations)
         while step_idx < len(steps):
             step = steps[step_idx]
+            if param_is_int and not float(step).is_integer():
+                log(f"[DECISION] {param_name}: step size {step} is not a whole number and "
+                    f"{param_name} is an integer parameter, skipping to next step size.")
+                step_idx += 1
+                continue
             if bounds[param_idx][1] < step - bounds[param_idx][0]:
                 log(f"[DECISION] {param_name}: step size {step} too large for bounds "
                     f"{bounds[param_idx]}, skipping to next step size.")
