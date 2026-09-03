@@ -2799,8 +2799,17 @@ class QuadrantFolder:
             "mean_metric_values": self.info.get("mean_metric_values", None),
             "metric_weights": self.info.get("metric_weights", None),
         }
+        # DIAG (temporary): capture the loss optimize() minimized against
+        # (set in _optimize_background, still sitting in result_bg["loss"]
+        # at this point) before it's overwritten below, so it can be
+        # compared against evaluateResult's independently-computed loss.
+        optimizer_loss = self.info["result_bg"].get("loss", None)
         eval_result = evaluate_loss(**kwargs, return_details=True)
         self.info["result_bg"]["loss"] = eval_result.get("loss", None)
+        print(
+            f"[DIAG] {self.img_name}: optimizer-minimized loss = {optimizer_loss}, "
+            f"evaluateResult reported loss = {self.info['result_bg']['loss']}"
+        )
         self.info["result_bg"]["metrics_normalized"] = eval_result.get(
             "metrics_normalized", {}
         )

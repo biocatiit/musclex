@@ -1452,7 +1452,13 @@ def optimize(method, **kwargs):
     if not isinstance(raw_metrics_cache, dict):
         raw_metrics_cache = {}
     cache_updates = {}
-    done = False
+    # `timed_out` is global: once the timeout fires, the whole search stops,
+    # every remaining parameter included. `done` is scoped to the parameter
+    # currently being refined (early_stop / max_iterations) and must be reset
+    # for each new parameter -- otherwise it stays True from the first
+    # parameter that triggers it and every later parameter in param_order
+    # gets cut short after a single step-size pass.
+    timed_out = False
     # Bookkeeping reported back to the caller (and, from there, to
     # background_metrics.csv): how many refinement iterations the coordinate
     # search ran in total, how many distinct parameter sets it scored, and
@@ -1512,53 +1518,108 @@ def optimize(method, **kwargs):
 
     # log("\n>_ Main optimization loop:")
     # --- Main optimization loop ---
+    param_names = list(method_params[method].keys())
     for param_idx in param_order:
+        param_name = param_names[param_idx]
+        if timed_out:
+            log(f"[DECISION] Skipping param_idx={param_idx} ({param_name}): search already timed out.")
+            break
+        log(f"[DECISION] --- Starting refinement of param_idx={param_idx} ({param_name}), "
+            f"starting value={cur_params[param_idx]}, bounds={bounds[param_idx]} ---")
         iter = 0
         best_loss = np.inf
         best_value = cur_params[param_idx]
         step_idx = 0
         no_improve_count = 0
+        done = False  # per-parameter early exit (early_stop / max_iterations)
         while step_idx < len(steps):
             step = steps[step_idx]
             if bounds[param_idx][1] < step - bounds[param_idx][0]:
-                # log(f" Step size {step} too large for parameter bounds, skipping.")
+                log(f"[DECISION] {param_name}: step size {step} too large for bounds "
+                    f"{bounds[param_idx]}, skipping to next step size.")
                 step_idx += 1
                 continue
-            candidates = [best_value - step, best_value, best_value + step]
+            raw_candidates = [best_value - step, best_value, best_value + step]
             candidates = [
                 max(bounds[param_idx][0], min(bounds[param_idx][1], v))
-                for v in candidates
+                for v in raw_candidates
             ]
+            if candidates != raw_candidates:
+                log(f"[DECISION] {param_name}: raw candidates {raw_candidates} clamped to "
+                    f"bounds {bounds[param_idx]} -> {candidates}")
             candidates = sorted(set(candidates))  # Remove duplicates
+            # Evaluate the unchanged current value first. best_loss starts at
+            # np.inf, so whichever candidate is scored first is unconditionally
+            # accepted as the round's baseline -- if that happened to be an
+            # offset candidate and a timeout/early_stop fired right after, this
+            # parameter could commit to a value never compared against where it
+            # started. Scoring the no-op candidate first guarantees best_value
+            # never ends up worse than cur_params[param_idx] going in.
+            if best_value in candidates:
+                candidates.remove(best_value)
+                candidates.insert(0, best_value)
+            log(f"[DECISION] {param_name}: step={step} (step_idx={step_idx}), "
+                f"trying candidates={candidates} around best_value={best_value} "
+                f"(best_loss so far={best_loss:.6f})")
             improved = False
             for v in candidates:
                 test_params = cur_params.copy()
                 test_params[param_idx] = v
+                full_params = dict(zip(param_names, test_params))
                 if tuple(test_params) in history:
                     loss = history[tuple(test_params)]
+                    log(f"[DECISION] {param_name}={v}: candidate full_params={full_params} "
+                        f"-> loss={loss:.6f} (from history cache)")
                 else:
                     loss, result = evaluate_candidate(test_params, use_timeout=True)
                     history[tuple(test_params)] = loss
                     all_results.extend(result)
+                    log(f"[DECISION] {param_name}={v}: candidate full_params={full_params} "
+                        f"-> evaluated loss={loss:.6f}")
                 if timeout_seconds > 0 and time.time() - start_time >= timeout_seconds:
-                    done = True
+                    timed_out = True
                     if stop_reason is None:
                         stop_reason = "timeout"
+                    log(f"[DECISION] {param_name}: TIMEOUT reached "
+                        f"({time.time() - start_time:.1f}s >= {timeout_seconds:.1f}s) "
+                        f"while evaluating {v}. Stopping entire search.")
                     if loss < best_loss:
+                        log(f"[DECISION] {param_name}={v}: accepted despite timeout "
+                            f"(loss {loss:.6f} < best {best_loss:.6f})")
                         best_loss = loss
                         best_value = v
                     break
                 if loss < best_loss:
-                    if best_loss - loss < early_stop:
+                    delta = best_loss - loss
+                    if delta < early_stop:
                         done = True
                         if stop_reason is None:
                             stop_reason = "early_stop"
+                        log(f"[DECISION] {param_name}={v}: improvement {delta:.6f} < "
+                            f"early_stop threshold {early_stop} -- flagging early stop "
+                            f"for this parameter (still accepting the improved value).")
+                    log(f"[DECISION] {param_name}: UPDATING best_value {best_value} -> {v} "
+                        f"(loss improved {best_loss:.6f} -> {loss:.6f})")
                     best_loss = loss
                     best_value = v
                     improved = True
+                    # DIAG (temporary): trace the loss as the coordinate search
+                    # progresses, to compare against the final reported loss
+                    # from QuadrantFolder.evaluateResult.
+                    log(
+                        f"[DIAG] {method} param_idx={param_idx} -> {v}: "
+                        f"minimized loss so far = {loss:.6f}"
+                    )
+                else:
+                    log(f"[DECISION] {param_name}={v}: REJECTED, loss {loss:.6f} "
+                        f">= best_loss {best_loss:.6f}, keeping best_value={best_value}")
             if improved:
+                log(f"[DECISION] {param_name}: at least one candidate improved this round "
+                    f"-> resetting step_idx to 0 (will retry step={steps[0]})")
                 step_idx = 0  # Reset step size if improved
             else:
+                log(f"[DECISION] {param_name}: no candidate improved at step={step} "
+                    f"-> shrinking to next step size (step_idx {step_idx} -> {step_idx + 1})")
                 step_idx += 1  # Reduce step size if no improvement
             iter += 1
             total_iterations += 1
@@ -1566,14 +1627,23 @@ def optimize(method, **kwargs):
                 done = True
                 if stop_reason is None:
                     stop_reason = "max_iterations"
-            if done:
+                log(f"[DECISION] {param_name}: reached max_iterations ({iter} >= "
+                    f"{max_iterations}) -- stopping refinement of this parameter.")
+            if done or timed_out:
+                log(f"[DECISION] {param_name}: leaving step-size loop "
+                    f"(done={done}, timed_out={timed_out}, stop_reason={stop_reason})")
                 break
         cur_params[param_idx] = best_value
+        log(f"[DECISION] --- Finished param_idx={param_idx} ({param_name}): "
+            f"settled on value={best_value}, loss={best_loss:.6f} ---")
 
     if stop_reason is None:
         # The while loop exhausted every step size without any early-exit
         # condition firing, i.e. the search converged on its own.
         stop_reason = "steps_exhausted"
+    log(f"[DECISION] All parameters refined. Overall stop_reason={stop_reason}, "
+        f"total_iterations={total_iterations}, distinct evaluations={len(history)}, "
+        f"cur_params={cur_params}")
 
     best_params = cur_params.copy()
     # --- Final refinement: grid search with last three step sizes ---
@@ -1581,6 +1651,46 @@ def optimize(method, **kwargs):
     best_loss, result = evaluate_candidate(best_params, use_timeout=True)
     all_results.extend(result)
     improved = False
+    # Make sure the coordinate-descent end point is itself in `history`,
+    # regardless of whether the main loop already put it there, so the scan
+    # below always considers it.
+    if best_params:
+        history[tuple(best_params)] = best_loss
+    # DIAG (temporary): the loss optimize() actually minimized against, for
+    # comparison with QuadrantFolder.evaluateResult's independently-computed
+    # "reported loss" for the same image/method.
+    log(f"[DIAG] {method}: final minimized loss (optimizer) = {best_loss:.6f}")
+
+    # --- Take the best combination seen anywhere during the search ---
+    # Coordinate descent only ever varies one parameter at a time relative to
+    # whatever the other parameters happened to be set to when their turn in
+    # param_order came up, so the walk's sequential end point is not
+    # guaranteed to be the best combination this run actually evaluated -- an
+    # earlier candidate (including the initial seed, always the very first
+    # thing scored -- see the "evaluate the unchanged value first" comment
+    # above) can score lower than where the walk ends up, e.g. because a
+    # later parameter's refinement made an earlier one's choice stale, or a
+    # timeout/early_stop cut a parameter short. `history` has the loss for
+    # every distinct combination this run evaluated, so scan it here and keep
+    # whichever is best instead of trusting the walk blindly.
+    if history:
+        history_best_values, history_best_loss = min(
+            history.items(), key=lambda item: item[1]
+        )
+        if history_best_loss < best_loss:
+            log(
+                f"[DECISION] {method}: history has a better combination than the "
+                f"coordinate-descent end point -- SWITCHING to {list(history_best_values)} "
+                f"(loss {history_best_loss:.6f}) instead of {best_params} (loss {best_loss:.6f})"
+            )
+            best_params = list(history_best_values)
+            best_loss = history_best_loss
+        else:
+            log(
+                f"[DECISION] {method}: coordinate-descent end point {best_params} "
+                f"(loss {best_loss:.6f}) is already the best of {len(history)} "
+                f"evaluated combinations -- keeping it."
+            )
 
     # log("\n>_ Refining best parameters with small grid search.")
     # if refine_params != 0:
@@ -1616,6 +1726,9 @@ def optimize(method, **kwargs):
 
     params_keys = list(method_params[method].keys())
     best_params = {params_keys[i]: best_params[i] for i in range(len(best_params))}
+    log(f"[DECISION] === {method} search finished: best_params={best_params}, "
+        f"best_loss={best_loss:.6f}, stop_reason={stop_reason}, "
+        f"total_iterations={total_iterations}, distinct evaluations={len(history)} ===")
     results = {
         "method": method,
         "best_params": best_params,
