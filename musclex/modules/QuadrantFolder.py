@@ -248,6 +248,12 @@ class QuadrantFolder:
         # Transient ROI
         "roi_w",
         "roi_h",
+        # Optimizer seed: a per-run input, never a result. Excluded from the
+        # pickle so a seed used once does not linger in the cached info and
+        # silently steer a later run whose settings file omits it. It still
+        # votes on the fingerprint (it is not in _NON_FINGERPRINT_KEYS), so
+        # changing the seed correctly invalidates the _folded.tif fast path.
+        "initial_params",
         # Runtime UI-only preference
         "persist_evaluation_baseline",
         "persist_synthetic_data",
@@ -1995,6 +2001,11 @@ class QuadrantFolder:
             "m1": self.info.get("m1", None),
             "image_id": self._get_bg_cache_image_id(),
             "raw_metrics_cache": raw_metrics_cache,
+            # Optional seed for the optimizer's coordinate search. None (the
+            # usual case) means "start from bg_search defaults"; a dict from
+            # qfsettings.json lets a run start elsewhere, e.g. to measure the
+            # spread of the search over different starting points.
+            "initial_params": self.info.get("initial_params", None),
         }
 
     def _values_from_params(self, method, params):

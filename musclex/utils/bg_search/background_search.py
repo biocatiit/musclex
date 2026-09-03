@@ -1382,6 +1382,48 @@ def optimize_mp_wrapper(method, **kwargs):
     return optimize(method=method, **kwargs)
 
 
+def _resolve_initial_params(method, overrides):
+    """Starting point of the coordinate search, as an ordered value list.
+
+    Defaults come from ``method_params``. ``overrides`` -- the
+    ``initial_params`` key of qfsettings.json, carried here on
+    ``info['initial_params']`` -- may replace any subset of them, either
+    flat::
+
+        "initial_params": {"tophat": 40}
+
+    or keyed by method, for a run that optimizes several methods at once::
+
+        "initial_params": {"White-top-hats": {"tophat": 40}}
+
+    Values are coerced to the type of the default and clipped to
+    ``method_bounds`` so a bad entry cannot seed the search outside its
+    own search space. Absent / unusable entries fall back to the default,
+    which keeps the no-override behavior bit-for-bit identical.
+    """
+    defaults = method_params[method]
+    if not isinstance(overrides, dict):
+        overrides = {}
+    else:
+        per_method = overrides.get(method, None)
+        if isinstance(per_method, dict):
+            overrides = per_method
+
+    values = []
+    for key, default_value in defaults.items():
+        value = overrides.get(key, default_value)
+        try:
+            if isinstance(default_value, int):
+                value = int(round(float(value)))
+            else:
+                value = float(value)
+        except (TypeError, ValueError):
+            value = default_value
+        low, high = method_bounds[method][key]
+        values.append(min(max(value, low), high))
+    return values
+
+
 def optimize(method, **kwargs):
 
     from musclex.utils.qf_defaults import (
@@ -1399,7 +1441,7 @@ def optimize(method, **kwargs):
     timeout_minutes = kwargs.get("optimize_timeout", DEFAULT_OPTIMIZE_TIMEOUT)
     timeout_seconds = float(timeout_minutes) * 60.0 if timeout_minutes else 0.0
     start_time = time.time()
-    initial_params = list(method_params[method].values())
+    initial_params = _resolve_initial_params(method, kwargs.get("initial_params", None))
     bounds = list(method_bounds[method].values())
     log(f">_ Optimizing with method: {method}. Initial parameters: {initial_params}. Parameter bounds: {method_bounds[method]}")
 

@@ -144,6 +144,11 @@ QF_SPECIAL_KEYS = frozenset(
 # for the synthetic-Gaussian sigma divisors (see qf_defaults and
 # QuadrantFolder._ensure_synthetic_gaussian_params). 'save_patterns'
 # (default True) gates whether the per-image .tif files are written.
+# 'initial_params' overrides the background-search starting point that
+# bg_search/background_search_utils.py::method_params otherwise fixes --
+# either flat ({"tophat": 40}) or keyed by method
+# ({"White-top-hats": {"tophat": 40}}) -- so the same search can be run
+# from several seeds to measure its spread.
 # These have no GUI widget, so the GUI load-path skips them, but
 # headless still applies them via getFlags() -> flags.update(qfsettings.json).
 QF_SKIP_KEYS = frozenset(
@@ -173,6 +178,7 @@ QF_SKIP_KEYS = frozenset(
         "sigma_x_div",
         "sigma_y_div",
         "save_patterns",
+        "initial_params",
     }
 )
 
