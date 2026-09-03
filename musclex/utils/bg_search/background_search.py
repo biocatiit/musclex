@@ -1411,6 +1411,12 @@ def optimize(method, **kwargs):
         raw_metrics_cache = {}
     cache_updates = {}
     done = False
+    # Bookkeeping reported back to the caller (and, from there, to
+    # background_metrics.csv): how many refinement iterations the coordinate
+    # search ran in total, how many distinct parameter sets it scored, and
+    # which condition ended it.
+    total_iterations = 0
+    stop_reason = None
     param_order = method_order[method]
 
     def evaluate_candidate(test_params, use_timeout=True):
@@ -1494,6 +1500,8 @@ def optimize(method, **kwargs):
                     all_results.extend(result)
                 if timeout_seconds > 0 and time.time() - start_time >= timeout_seconds:
                     done = True
+                    if stop_reason is None:
+                        stop_reason = "timeout"
                     if loss < best_loss:
                         best_loss = loss
                         best_value = v
@@ -1501,6 +1509,8 @@ def optimize(method, **kwargs):
                 if loss < best_loss:
                     if best_loss - loss < early_stop:
                         done = True
+                        if stop_reason is None:
+                            stop_reason = "early_stop"
                     best_loss = loss
                     best_value = v
                     improved = True
@@ -1509,11 +1519,19 @@ def optimize(method, **kwargs):
             else:
                 step_idx += 1  # Reduce step size if no improvement
             iter += 1
+            total_iterations += 1
             if iter >= max_iterations:
                 done = True
+                if stop_reason is None:
+                    stop_reason = "max_iterations"
             if done:
                 break
         cur_params[param_idx] = best_value
+
+    if stop_reason is None:
+        # The while loop exhausted every step size without any early-exit
+        # condition firing, i.e. the search converged on its own.
+        stop_reason = "steps_exhausted"
 
     best_params = cur_params.copy()
     # --- Final refinement: grid search with last three step sizes ---
@@ -1562,6 +1580,12 @@ def optimize(method, **kwargs):
         "best_loss": best_loss,
         "all_results": all_results,
         "raw_metrics_cache_updates": cache_updates,
+        "n_iterations": total_iterations,
+        # history holds one entry per distinct parameter set scored, so its
+        # length is the number of objective-function evaluations (repeats of an
+        # already-seen parameter set are served from history, not re-evaluated).
+        "n_evaluations": len(history),
+        "stopping_criteria": stop_reason,
     }
     return results
 

@@ -1711,6 +1711,9 @@ class BackgroundFittingDialog(QDialog):
             result_bg["method"] = "None"
             result_bg["final_params"] = None
             result_bg["loss"] = None
+            result_bg["n_iterations"] = None
+            result_bg["n_evaluations"] = None
+            result_bg["stopping_criteria"] = None
         # Setting the method to "None" is not enough on its own: with the method
         # cleared, QuadrantFolder._select_background_configuration's
         # "reuse_saved_default_optimization" branch re-evaluates any saved

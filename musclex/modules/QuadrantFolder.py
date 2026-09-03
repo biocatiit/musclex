@@ -494,6 +494,24 @@ class QuadrantFolder:
 
     def process(self, flags):
         """
+        Time one full run of _process() and record the wall-clock duration
+        in info['processing_time'] (seconds), where the CSV writers pick it
+        up for background_metrics.csv. Timed in a finally so the fast-path,
+        the early "stopped" returns and exceptions are all covered; on the
+        fast-path this overwrites the duration reloaded from the cache with
+        the (much shorter) time this run actually took.
+
+        See _process() for the pipeline and the flags it consumes.
+        """
+        start_time = time.time()
+        self._process_start_time = start_time
+        try:
+            return self._process(flags)
+        finally:
+            self.info["processing_time"] = time.time() - start_time
+
+    def _process(self, flags):
+        """
         Run all processing steps for the current image. The pipeline is:
 
             updateInfo -> initParams -> findCenter -> getRotationAngle ->
@@ -604,6 +622,9 @@ class QuadrantFolder:
             # cache alone. Skipped in no_cache mode so test fixtures that
             # snapshot the full info dict aren't affected by this field.
             self.info["processing_fingerprint"] = self.computeFingerprint()
+            self.info["processing_time"] = time.time() - getattr(
+                self, "_process_start_time", time.time()
+            )
             try:
                 self.cacheInfo()
             except (OSError, IOError) as e:
@@ -1128,6 +1149,7 @@ class QuadrantFolder:
         self.imgCache["mask"] = mask.astype(int)
         self.imgCache["equator_mask"] = masks["equator"]
 
+
     def _create_rminrmax_mask(self, h, w):
         """Create radial min/max mask."""
         mask = create_circular_mask(h, w, inside=True, radius=self.info["rmax"])
@@ -1406,22 +1428,6 @@ class QuadrantFolder:
             self.imgCache["avg_fold"] + syn_data_top_left
         )
 
-        # TEMPORARY: dump synthetic data/mask every time they're recomputed,
-        # next to the evaluation mask tif. Remove this later.
-        try:
-            syn_path = fullPath(self.output_dir, os.path.join("qf_results", "synthetic"))
-            createFolder(syn_path)
-            syn_data = self.imgCache["synthetic_data"]
-            syn_mask = self.imgCache["synthetic_mask"]
-            if self.info.get("rotate"):
-                syn_data = np.rot90(syn_data)
-                syn_mask = np.rot90(syn_mask)
-            data_path = fullPath(syn_path, self.img_name + ".syn.tif")
-            mask_path = fullPath(syn_path, self.img_name + ".syn_mask.tif")
-            fabio.tifimage.tifimage(data=syn_data.astype("float32")).write(data_path)
-            fabio.tifimage.tifimage(data=syn_mask.astype("float32")).write(mask_path)
-        except Exception as e:
-            print(f"Failed to save synthetic data: {e}")
 
     def calculateAvgFold(self):
         """
@@ -1903,6 +1909,11 @@ class QuadrantFolder:
                 self.info[f"{key}"] = value
             self.info["result_bg"]["final_params"] = params
             self.info["result_bg"]["optimized"] = False
+            # No search ran for this image, so drop any counts left over from
+            # a previous optimization of the same (cached) image.
+            self.info["result_bg"]["n_iterations"] = None
+            self.info["result_bg"]["n_evaluations"] = None
+            self.info["result_bg"]["stopping_criteria"] = None
             self.info["result_bg"]["method"] = method
             self.info["result_bg"]["loss"] = loss_value
             self.info["result_bg"]["downsampled"] = downsample_factor
@@ -2202,6 +2213,9 @@ class QuadrantFolder:
         best_loss = np.inf
         best_params = None
         best_method = None
+        best_n_iterations = None
+        best_n_evaluations = None
+        best_stopping_criteria = None
         for result in outputs:
             cache_updates = result.get("raw_metrics_cache_updates", {})
             if isinstance(cache_updates, dict) and cache_updates:
@@ -2218,10 +2232,18 @@ class QuadrantFolder:
                 best_loss = loss
                 best_params = params
                 best_method = method
+                best_n_iterations = result.get("n_iterations", None)
+                best_n_evaluations = result.get("n_evaluations", None)
+                best_stopping_criteria = result.get("stopping_criteria", None)
 
         print(f"Best params: {best_params}.  {best_loss} for method {best_method}")
 
         self.info["result_bg"]["final_params"] = best_params
+        # Search bookkeeping for the winning method, reported in
+        # background_metrics.csv. Only set when optimization actually ran.
+        self.info["result_bg"]["n_iterations"] = best_n_iterations
+        self.info["result_bg"]["n_evaluations"] = best_n_evaluations
+        self.info["result_bg"]["stopping_criteria"] = best_stopping_criteria
         self.info["result_bg"]["optimized"] = True
         self.info["result_bg"]["method"] = best_method
         self.info["result_bg"]["loss"] = best_loss
@@ -2286,6 +2308,9 @@ class QuadrantFolder:
             self.info["result_bg"]["optimized"] = False
             self.info["result_bg"]["method"] = current_method
             self.info["result_bg"]["selected_configuration_name"] = "-"
+            self.info["result_bg"]["n_iterations"] = None
+            self.info["result_bg"]["n_evaluations"] = None
+            self.info["result_bg"]["stopping_criteria"] = None
             if current_method in method_params:
                 params_keys = list(method_params[current_method].keys())
                 params = {k: self.info[k] for k in params_keys if k in self.info}
@@ -2312,6 +2337,9 @@ class QuadrantFolder:
         self.info["result_bg"]["optimized"] = False
         self.info["result_bg"]["method"] = current_method
         self.info["result_bg"]["selected_configuration_name"] = "-"
+        self.info["result_bg"]["n_iterations"] = None
+        self.info["result_bg"]["n_evaluations"] = None
+        self.info["result_bg"]["stopping_criteria"] = None
         if current_method in method_params:
             params_keys = list(method_params[current_method].keys())
             params = {k: self.info[k] for k in params_keys if k in self.info}

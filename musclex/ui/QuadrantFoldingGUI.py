@@ -5903,6 +5903,14 @@ class QuadrantFoldingGUI(BaseGUI):
             "Method": str(method),
             "BgParameters": params_text,
             "Loss": loss,
+            "Number of Iterations": result_bg.get("n_iterations", None),
+            "Number of Evaluations": result_bg.get("n_evaluations", None),
+            "Stopping Criteria": result_bg.get("stopping_criteria", None),
+            "Processing Time (s)": (
+                round(float(info["processing_time"]), 3)
+                if isinstance(info.get("processing_time", None), (int, float))
+                else None
+            ),
             "Raw_MSE": raw_metrics.get("MSE", None),
             "Raw_Share_Neg_Synthetic": raw_metrics.get("Share_Neg_Synthetic", None),
             "Raw_Share_Non_Baseline": raw_metrics.get("Share_Non_Baseline", None),
