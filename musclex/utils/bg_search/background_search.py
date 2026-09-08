@@ -1424,6 +1424,99 @@ def _resolve_initial_params(method, overrides):
     return values
 
 
+def _stratified_candidate_params(method, n, seed=None):
+    """Latin-hypercube-style stratified sample of ``n`` candidate parameter
+    vectors within ``method_bounds[method]``.
+
+    Plain random sampling can leave gaps or clusters, especially with only a
+    handful of draws. Stratified sampling instead splits each parameter's
+    range into ``n`` equal-width strata and draws one value uniformly at
+    random from within each stratum, so every stratum is represented exactly
+    once per parameter regardless of how the draws happen to land. The ``n``
+    values for each parameter are then shuffled independently before being
+    paired up across parameters into the ``n`` candidate vectors -- so the
+    candidates jointly cover the parameter space with only ``n``
+    evaluations, instead of the ``n ** len(params)`` an actual grid would
+    need for the same per-axis coverage.
+
+    Parameters listed in ``method_tied_params[method]`` are not drawn at all:
+    they copy their leader's drawn value (Roving Window's win_size_y /
+    win_sep_y follow win_size_x / win_sep_x, so every candidate window is
+    square), clipped into their own bounds in case the two differ.
+    """
+    defaults = method_params[method]
+    bounds = method_bounds[method]
+    keys = list(defaults.keys())
+    if n <= 0 or not keys:
+        return []
+
+    # {follower: leader}; only pairs where both parameters exist for this
+    # method are honoured, so a stale entry can never drop a real parameter
+    # out of the sample.
+    tied = {
+        follower: leader
+        for follower, leader in method_tied_params.get(method, {}).items()
+        if follower in defaults and leader in defaults
+    }
+
+    # ``seed`` is passed straight to numpy: None (the default) seeds the
+    # generator from OS entropy, so every call -- every image, every method,
+    # every re-run -- screens a different set of candidates. An integer makes
+    # the draw reproducible, so a whole dataset can be screened against the
+    # identical candidate set and any difference in the outcome is the image
+    # rather than the draw. The sample also depends on ``n`` and on the
+    # method's bounds, so a fixed seed only reproduces a previous run if
+    # those match too.
+    rng = np.random.default_rng(seed)
+    per_param_values = {}
+    for key in keys:
+        if key in tied:
+            # Filled in from its leader below; drawing here would only spend
+            # RNG on values that get thrown away.
+            continue
+        low, high = (float(v) for v in bounds[key])
+        edges = np.linspace(low, high, n + 1)
+        draws = rng.uniform(edges[:-1], edges[1:])
+        rng.shuffle(draws)
+        if isinstance(defaults[key], int):
+            # Round to the nearest integer, then clip to the integers that
+            # actually fall inside the bounds -- ceil(low)/floor(high), not
+            # the raw bounds, so an int-typed parameter with fractional
+            # bounds (2D Convexhull's degree, bounds [0.5, 2]) can never
+            # round down to an out-of-range 0.
+            lo_i, hi_i = int(np.ceil(low)), int(np.floor(high))
+            if lo_i > hi_i:
+                # No integer fits inside the bounds; the default is the only
+                # value known to be legal.
+                values = [defaults[key]] * n
+            else:
+                values = [int(min(max(round(float(d)), lo_i), hi_i)) for d in draws]
+        else:
+            values = [float(min(max(float(d), low), high)) for d in draws]
+        # Plain Python scalars, matching what _resolve_initial_params returns,
+        # so seeds log readably and reach process_file the same way defaults do.
+        per_param_values[key] = values
+
+    for follower, leader in tied.items():
+        low, high = (float(v) for v in bounds[follower])
+        if isinstance(defaults[follower], int):
+            lo_i, hi_i = int(np.ceil(low)), int(np.floor(high))
+            if lo_i > hi_i:
+                per_param_values[follower] = [defaults[follower]] * n
+                continue
+            per_param_values[follower] = [
+                int(min(max(round(float(v)), lo_i), hi_i))
+                for v in per_param_values[leader]
+            ]
+        else:
+            per_param_values[follower] = [
+                float(min(max(float(v), low), high))
+                for v in per_param_values[leader]
+            ]
+
+    return [[per_param_values[key][i] for key in keys] for i in range(n)]
+
+
 def optimize(method, **kwargs):
 
     from musclex.utils.qf_defaults import (
@@ -1443,9 +1536,34 @@ def optimize(method, **kwargs):
     start_time = time.time()
     initial_params = _resolve_initial_params(method, kwargs.get("initial_params", None))
     bounds = list(method_bounds[method].values())
-    log(f">_ Optimizing with method: {method}. Initial parameters: {initial_params}. Parameter bounds: {method_bounds[method]}")
+    # Multi-start: screen several candidate starting points and refine the
+    # best few instead of committing to a single initial value. Off by
+    # default -- it multiplies the number of evaluations by roughly
+    # (screening evals) + (top_k full coordinate searches), so it's an
+    # opt-in trade of runtime for robustness against local optima.
+    multi_start = bool(kwargs.get("multi_start", False))
+    multi_start_n_candidates = int(kwargs.get("multi_start_n_candidates", 10))
+    multi_start_top_k = int(kwargs.get("multi_start_top_k", 3))
+    # Optional RNG seed for the candidate screening (qfsettings.json
+    # "multi_start_seed"). None -- the default -- keeps the sampling random
+    # per run. An integer pins it, which is what a dataset-wide experiment
+    # wants: identical candidate starting points for every image, so the
+    # spread in the results is attributable to the images and not to the
+    # luck of the draw.
+    multi_start_seed = kwargs.get("multi_start_seed", None)
+    if multi_start_seed is not None:
+        try:
+            multi_start_seed = int(multi_start_seed)
+        except (TypeError, ValueError):
+            log(f">_ Ignoring unusable multi_start_seed={multi_start_seed!r} "
+                f"(expected an integer); sampling candidates randomly instead.")
+            multi_start_seed = None
+    log(f">_ Optimizing with method: {method}. Initial parameters: {initial_params}. "
+        f"Parameter bounds: {method_bounds[method]}. multi_start={multi_start}"
+        + (f" (n_candidates={multi_start_n_candidates}, top_k={multi_start_top_k}, "
+           f"seed={multi_start_seed if multi_start_seed is not None else 'random'})"
+           if multi_start else ""))
 
-    cur_params = initial_params.copy()
     all_results = []
     history = {}
     raw_metrics_cache = kwargs.get("raw_metrics_cache", {})
@@ -1516,165 +1634,274 @@ def optimize(method, **kwargs):
 
         return loss, result
 
-    # log("\n>_ Main optimization loop:")
-    # --- Main optimization loop ---
     param_names = list(method_params[method].keys())
-    for param_idx in param_order:
-        param_name = param_names[param_idx]
-        # Whether this parameter's own default is an int (e.g. win_size_x,
-        # cycles, fwhm, ...) vs a float (e.g. Circularly-symmetric's smooth,
-        # which defaults to 0.1). Mirrors the same type check
-        # `_resolve_initial_params` uses. Integer-typed params get their
-        # values fed into range()/np.zeros() sizing downstream (see
-        # applyRovingWindowBGSub, applySmoothedBGSub) and will raise
-        # TypeError if handed a non-integer -- so a fractional step (e.g.
-        # the 0.1 step added for smooth) must be skipped for them rather
-        # than producing fractional candidates.
-        param_is_int = isinstance(method_params[method][param_name], int)
-        if timed_out:
-            log(f"[DECISION] Skipping param_idx={param_idx} ({param_name}): search already timed out.")
-            break
-        log(f"[DECISION] --- Starting refinement of param_idx={param_idx} ({param_name}), "
-            f"starting value={cur_params[param_idx]}, bounds={bounds[param_idx]} ---")
-        iter = 0
-        best_loss = np.inf
-        best_value = cur_params[param_idx]
-        step_idx = 0
-        no_improve_count = 0
-        done = False  # per-parameter early exit (early_stop / max_iterations)
-        while step_idx < len(steps):
-            step = steps[step_idx]
-            if param_is_int and not float(step).is_integer():
-                log(f"[DECISION] {param_name}: step size {step} is not a whole number and "
-                    f"{param_name} is an integer parameter, skipping to next step size.")
-                step_idx += 1
-                continue
-            if bounds[param_idx][1] < step - bounds[param_idx][0]:
-                log(f"[DECISION] {param_name}: step size {step} too large for bounds "
-                    f"{bounds[param_idx]}, skipping to next step size.")
-                step_idx += 1
-                continue
-            raw_candidates = [best_value - step, best_value, best_value + step]
-            candidates = [
-                max(bounds[param_idx][0], min(bounds[param_idx][1], v))
-                for v in raw_candidates
-            ]
-            if candidates != raw_candidates:
-                log(f"[DECISION] {param_name}: raw candidates {raw_candidates} clamped to "
-                    f"bounds {bounds[param_idx]} -> {candidates}")
-            candidates = sorted(set(candidates))  # Remove duplicates
-            # Evaluate the unchanged current value first. best_loss starts at
-            # np.inf, so whichever candidate is scored first is unconditionally
-            # accepted as the round's baseline -- if that happened to be an
-            # offset candidate and a timeout/early_stop fired right after, this
-            # parameter could commit to a value never compared against where it
-            # started. Scoring the no-op candidate first guarantees best_value
-            # never ends up worse than cur_params[param_idx] going in.
-            if best_value in candidates:
-                candidates.remove(best_value)
-                candidates.insert(0, best_value)
-            log(f"[DECISION] {param_name}: step={step} (step_idx={step_idx}), "
-                f"trying candidates={candidates} around best_value={best_value} "
-                f"(best_loss so far={best_loss:.6f})")
-            improved = False
-            for v in candidates:
-                test_params = cur_params.copy()
-                test_params[param_idx] = v
-                full_params = dict(zip(param_names, test_params))
-                if tuple(test_params) in history:
-                    loss = history[tuple(test_params)]
-                    log(f"[DECISION] {param_name}={v}: candidate full_params={full_params} "
-                        f"-> loss={loss:.6f} (from history cache)")
+
+    def run_coordinate_search(seed_params, label=""):
+        """Run one full coordinate-descent pass starting from ``seed_params``.
+
+        Shares ``history``/``all_results``/``raw_metrics_cache`` with every
+        other call in this ``optimize()`` invocation -- including, when
+        multi_start is on, every other seed's pass -- so a parameter
+        combination evaluated by one seed is never re-evaluated by another,
+        and the final "best of everything seen" scan below can pick from
+        every run's evaluations, not just the winning one's.
+        """
+        nonlocal timed_out, total_iterations, stop_reason
+        prefix = f"[{label}] " if label else ""
+        cur_params = list(seed_params)
+
+        for param_idx in param_order:
+            param_name = param_names[param_idx]
+            # Whether this parameter's own default is an int (e.g. win_size_x,
+            # cycles, fwhm, ...) vs a float (e.g. Circularly-symmetric's smooth,
+            # which defaults to 0.1). Mirrors the same type check
+            # `_resolve_initial_params` uses. Integer-typed params get their
+            # values fed into range()/np.zeros() sizing downstream (see
+            # applyRovingWindowBGSub, applySmoothedBGSub) and will raise
+            # TypeError if handed a non-integer -- so a fractional step (e.g.
+            # the 0.1 step added for smooth) must be skipped for them rather
+            # than producing fractional candidates.
+            param_is_int = isinstance(method_params[method][param_name], int)
+            if timed_out:
+                log(f"[DECISION] {prefix}Skipping param_idx={param_idx} ({param_name}): search already timed out.")
+                break
+            log(f"[DECISION] {prefix}--- Starting refinement of param_idx={param_idx} ({param_name}), "
+                f"starting value={cur_params[param_idx]}, bounds={bounds[param_idx]} ---")
+            iter = 0
+            best_loss = np.inf
+            best_value = cur_params[param_idx]
+            step_idx = 0
+            no_improve_count = 0
+            done = False  # per-parameter early exit (early_stop / max_iterations)
+            while step_idx < len(steps):
+                step = steps[step_idx]
+                if param_is_int and not float(step).is_integer():
+                    log(f"[DECISION] {prefix}{param_name}: step size {step} is not a whole number and "
+                        f"{param_name} is an integer parameter, skipping to next step size.")
+                    step_idx += 1
+                    continue
+                if bounds[param_idx][1] < step - bounds[param_idx][0]:
+                    log(f"[DECISION] {prefix}{param_name}: step size {step} too large for bounds "
+                        f"{bounds[param_idx]}, skipping to next step size.")
+                    step_idx += 1
+                    continue
+                raw_candidates = [best_value - step, best_value, best_value + step]
+                candidates = [
+                    max(bounds[param_idx][0], min(bounds[param_idx][1], v))
+                    for v in raw_candidates
+                ]
+                if candidates != raw_candidates:
+                    log(f"[DECISION] {prefix}{param_name}: raw candidates {raw_candidates} clamped to "
+                        f"bounds {bounds[param_idx]} -> {candidates}")
+                candidates = sorted(set(candidates))  # Remove duplicates
+                # Evaluate the unchanged current value first. best_loss starts at
+                # np.inf, so whichever candidate is scored first is unconditionally
+                # accepted as the round's baseline -- if that happened to be an
+                # offset candidate and a timeout/early_stop fired right after, this
+                # parameter could commit to a value never compared against where it
+                # started. Scoring the no-op candidate first guarantees best_value
+                # never ends up worse than cur_params[param_idx] going in.
+                if best_value in candidates:
+                    candidates.remove(best_value)
+                    candidates.insert(0, best_value)
+                log(f"[DECISION] {prefix}{param_name}: step={step} (step_idx={step_idx}), "
+                    f"trying candidates={candidates} around best_value={best_value} "
+                    f"(best_loss so far={best_loss:.6f})")
+                improved = False
+                for v in candidates:
+                    test_params = cur_params.copy()
+                    test_params[param_idx] = v
+                    full_params = dict(zip(param_names, test_params))
+                    if tuple(test_params) in history:
+                        loss = history[tuple(test_params)]
+                        log(f"[DECISION] {prefix}{param_name}={v}: candidate full_params={full_params} "
+                            f"-> loss={loss:.6f} (from history cache)")
+                    else:
+                        loss, result = evaluate_candidate(test_params, use_timeout=True)
+                        history[tuple(test_params)] = loss
+                        all_results.extend(result)
+                        log(f"[DECISION] {prefix}{param_name}={v}: candidate full_params={full_params} "
+                            f"-> evaluated loss={loss:.6f}")
+                    if timeout_seconds > 0 and time.time() - start_time >= timeout_seconds:
+                        timed_out = True
+                        if stop_reason is None:
+                            stop_reason = "timeout"
+                        log(f"[DECISION] {prefix}{param_name}: TIMEOUT reached "
+                            f"({time.time() - start_time:.1f}s >= {timeout_seconds:.1f}s) "
+                            f"while evaluating {v}. Stopping entire search.")
+                        if loss < best_loss:
+                            log(f"[DECISION] {prefix}{param_name}={v}: accepted despite timeout "
+                                f"(loss {loss:.6f} < best {best_loss:.6f})")
+                            best_loss = loss
+                            best_value = v
+                        break
+                    if loss < best_loss:
+                        delta = best_loss - loss
+                        if delta < early_stop:
+                            done = True
+                            if stop_reason is None:
+                                stop_reason = "early_stop"
+                            log(f"[DECISION] {prefix}{param_name}={v}: improvement {delta:.6f} < "
+                                f"early_stop threshold {early_stop} -- flagging early stop "
+                                f"for this parameter (still accepting the improved value).")
+                        log(f"[DECISION] {prefix}{param_name}: UPDATING best_value {best_value} -> {v} "
+                            f"(loss improved {best_loss:.6f} -> {loss:.6f})")
+                        best_loss = loss
+                        best_value = v
+                        improved = True
+                    else:
+                        log(f"[DECISION] {prefix}{param_name}={v}: REJECTED, loss {loss:.6f} "
+                            f">= best_loss {best_loss:.6f}, keeping best_value={best_value}")
+                if improved:
+                    log(f"[DECISION] {prefix}{param_name}: at least one candidate improved this round "
+                        f"-> resetting step_idx to 0 (will retry step={steps[0]})")
+                    step_idx = 0  # Reset step size if improved
                 else:
-                    loss, result = evaluate_candidate(test_params, use_timeout=True)
-                    history[tuple(test_params)] = loss
-                    all_results.extend(result)
-                    log(f"[DECISION] {param_name}={v}: candidate full_params={full_params} "
-                        f"-> evaluated loss={loss:.6f}")
+                    log(f"[DECISION] {prefix}{param_name}: no candidate improved at step={step} "
+                        f"-> shrinking to next step size (step_idx {step_idx} -> {step_idx + 1})")
+                    step_idx += 1  # Reduce step size if no improvement
+                iter += 1
+                total_iterations += 1
+                if iter >= max_iterations:
+                    done = True
+                    if stop_reason is None:
+                        stop_reason = "max_iterations"
+                    log(f"[DECISION] {prefix}{param_name}: reached max_iterations ({iter} >= "
+                        f"{max_iterations}) -- stopping refinement of this parameter.")
+                if done or timed_out:
+                    log(f"[DECISION] {prefix}{param_name}: leaving step-size loop "
+                        f"(done={done}, timed_out={timed_out}, stop_reason={stop_reason})")
+                    break
+            cur_params[param_idx] = best_value
+            log(f"[DECISION] {prefix}--- Finished param_idx={param_idx} ({param_name}): "
+                f"settled on value={best_value}, loss={best_loss:.6f} ---")
+
+        run_best_params = cur_params.copy()
+        # --- Final refinement: grid search with last three step sizes ---
+        final_steps = steps[-2:-1]  # last two step sizes
+        run_best_loss, result = evaluate_candidate(run_best_params, use_timeout=True)
+        all_results.extend(result)
+        improved = False
+        # Make sure the coordinate-descent end point is itself in `history`,
+        # regardless of whether the main loop already put it there, so the scan
+        # below always considers it.
+        if run_best_params:
+            history[tuple(run_best_params)] = run_best_loss
+
+        # log("\n>_ Refining best parameters with small grid search.")
+        # if refine_params != 0:
+        #     for step in final_steps:
+        #         from itertools import product
+        #         refine_indices = param_order[:refine_params] if refine_params > 0 else param_order
+        #         param_ranges = []
+        #         for i in range(len(best_params)):
+        #             if i in refine_indices:
+        #                 vals = [
+        #                     max(bounds[i][0], min(bounds[i][1], best_params[i] + delta))
+        #                     for delta in [-step, 0, step]
+        #                 ]
+        #                 param_ranges.append(sorted(set(vals)))
+        #             else:
+        #                 # Only keep the current value for non-refined params
+        #                 param_ranges.append([best_params[i]])
+        #         # log(f" Refinement grid for step {step}: {param_ranges}")
+        #         for candidate in product(*param_ranges):
+        #             candidate = list(candidate)
+        #             if tuple(candidate) in history:
+        #                 loss = history[tuple(candidate)]
+        #             else:
+        #                 loss, result = evaluate_candidate(candidate, use_timeout=False)
+        #                 history[tuple(candidate)] = loss
+        #                 all_results.extend(result)
+        #             if loss < best_loss:
+        #                 # print(f"    Improved: {candidate} Loss: {loss:.6f}")
+        #                 best_loss = loss
+        #                 best_params = candidate
+        #                 improved = True
+        # log(f"\nBest parameters after refinement: {best_params}, Loss: {best_loss:.6f}")
+
+        return run_best_params, run_best_loss
+
+    if multi_start:
+        # Screen a set of stratified candidate initial values with a single
+        # (full-fidelity) evaluation each -- much cheaper than a full
+        # coordinate search per candidate -- then only run the expensive
+        # full search from the best few. The resolved default/override
+        # initial value is always included so multi_start can never do
+        # worse than the single-start path would have from that same seed.
+        seeds = _stratified_candidate_params(
+            method, max(0, multi_start_n_candidates - 1), seed=multi_start_seed
+        )
+        seeds.append(initial_params)
+        log(f"[MULTI-START] {method}: screening {len(seeds)} candidate initial values "
+            f"(top {multi_start_top_k} will be refined with the full coordinate search, "
+            f"seed={multi_start_seed if multi_start_seed is not None else 'random'}).")
+        screened = []
+        for i, seed in enumerate(seeds):
+            if timed_out:
+                log(f"[MULTI-START] {method}: search already timed out, stopping screening "
+                    f"after {len(screened)}/{len(seeds)} candidates.")
+                break
+            key = tuple(seed)
+            if key in history:
+                loss = history[key]
+                log(f"[MULTI-START] candidate {i}: {seed} -> loss={loss:.6f} (from history cache)")
+            else:
+                loss, result = evaluate_candidate(seed, use_timeout=True)
+                history[key] = loss
+                all_results.extend(result)
+                log(f"[MULTI-START] candidate {i}: {seed} -> loss={loss:.6f}")
                 if timeout_seconds > 0 and time.time() - start_time >= timeout_seconds:
                     timed_out = True
                     if stop_reason is None:
                         stop_reason = "timeout"
-                    log(f"[DECISION] {param_name}: TIMEOUT reached "
-                        f"({time.time() - start_time:.1f}s >= {timeout_seconds:.1f}s) "
-                        f"while evaluating {v}. Stopping entire search.")
-                    if loss < best_loss:
-                        log(f"[DECISION] {param_name}={v}: accepted despite timeout "
-                            f"(loss {loss:.6f} < best {best_loss:.6f})")
-                        best_loss = loss
-                        best_value = v
-                    break
-                if loss < best_loss:
-                    delta = best_loss - loss
-                    if delta < early_stop:
-                        done = True
-                        if stop_reason is None:
-                            stop_reason = "early_stop"
-                        log(f"[DECISION] {param_name}={v}: improvement {delta:.6f} < "
-                            f"early_stop threshold {early_stop} -- flagging early stop "
-                            f"for this parameter (still accepting the improved value).")
-                    log(f"[DECISION] {param_name}: UPDATING best_value {best_value} -> {v} "
-                        f"(loss improved {best_loss:.6f} -> {loss:.6f})")
-                    best_loss = loss
-                    best_value = v
-                    improved = True
-                    # DIAG (temporary): trace the loss as the coordinate search
-                    # progresses, to compare against the final reported loss
-                    # from QuadrantFolder.evaluateResult.
-                    log(
-                        f"[DIAG] {method} param_idx={param_idx} -> {v}: "
-                        f"minimized loss so far = {loss:.6f}"
-                    )
-                else:
-                    log(f"[DECISION] {param_name}={v}: REJECTED, loss {loss:.6f} "
-                        f">= best_loss {best_loss:.6f}, keeping best_value={best_value}")
-            if improved:
-                log(f"[DECISION] {param_name}: at least one candidate improved this round "
-                    f"-> resetting step_idx to 0 (will retry step={steps[0]})")
-                step_idx = 0  # Reset step size if improved
-            else:
-                log(f"[DECISION] {param_name}: no candidate improved at step={step} "
-                    f"-> shrinking to next step size (step_idx {step_idx} -> {step_idx + 1})")
-                step_idx += 1  # Reduce step size if no improvement
-            iter += 1
-            total_iterations += 1
-            if iter >= max_iterations:
-                done = True
-                if stop_reason is None:
-                    stop_reason = "max_iterations"
-                log(f"[DECISION] {param_name}: reached max_iterations ({iter} >= "
-                    f"{max_iterations}) -- stopping refinement of this parameter.")
-            if done or timed_out:
-                log(f"[DECISION] {param_name}: leaving step-size loop "
-                    f"(done={done}, timed_out={timed_out}, stop_reason={stop_reason})")
+                    log(f"[MULTI-START] {method}: TIMEOUT reached while screening candidate {i}.")
+            screened.append((loss, seed))
+
+        screened.sort(key=lambda item: item[0])
+        top_seeds = []
+        seen_seeds = set()
+        for loss, seed in screened:
+            key = tuple(seed)
+            if key in seen_seeds:
+                continue
+            seen_seeds.add(key)
+            top_seeds.append(seed)
+            if len(top_seeds) >= multi_start_top_k:
                 break
-        cur_params[param_idx] = best_value
-        log(f"[DECISION] --- Finished param_idx={param_idx} ({param_name}): "
-            f"settled on value={best_value}, loss={best_loss:.6f} ---")
+        if not top_seeds:
+            top_seeds = [initial_params]
+        log(f"[MULTI-START] {method}: refining top {len(top_seeds)} of {len(screened)} "
+            f"screened candidate(s): {top_seeds}")
+
+        best_params, best_loss = None, np.inf
+        for i, seed in enumerate(top_seeds):
+            if timed_out and best_params is not None:
+                log(f"[MULTI-START] {method}: search timed out, skipping remaining "
+                    f"{len(top_seeds) - i} seed(s).")
+                break
+            params_i, loss_i = run_coordinate_search(
+                seed, label=f"seed {i + 1}/{len(top_seeds)}"
+            )
+            log(f"[MULTI-START] seed {i + 1}/{len(top_seeds)} finished: "
+                f"params={params_i}, loss={loss_i:.6f}")
+            # `best_params is None` keeps the first seed's result even when
+            # every loss is NaN (NaN < inf is False): the single-start path
+            # always returns its walk's end point, so multi_start must too
+            # rather than falling through to the None that would crash the
+            # best_params dict comprehension below.
+            if best_params is None or loss_i < best_loss:
+                best_params, best_loss = params_i, loss_i
+    else:
+        best_params, best_loss = run_coordinate_search(initial_params)
 
     if stop_reason is None:
-        # The while loop exhausted every step size without any early-exit
+        # Every run exhausted every step size without any early-exit
         # condition firing, i.e. the search converged on its own.
         stop_reason = "steps_exhausted"
     log(f"[DECISION] All parameters refined. Overall stop_reason={stop_reason}, "
         f"total_iterations={total_iterations}, distinct evaluations={len(history)}, "
-        f"cur_params={cur_params}")
-
-    best_params = cur_params.copy()
-    # --- Final refinement: grid search with last three step sizes ---
-    final_steps = steps[-2:-1]  # last two step sizes
-    best_loss, result = evaluate_candidate(best_params, use_timeout=True)
-    all_results.extend(result)
-    improved = False
-    # Make sure the coordinate-descent end point is itself in `history`,
-    # regardless of whether the main loop already put it there, so the scan
-    # below always considers it.
-    if best_params:
-        history[tuple(best_params)] = best_loss
-    # DIAG (temporary): the loss optimize() actually minimized against, for
-    # comparison with QuadrantFolder.evaluateResult's independently-computed
-    # "reported loss" for the same image/method.
-    log(f"[DIAG] {method}: final minimized loss (optimizer) = {best_loss:.6f}")
+        f"best_params={best_params}")
 
     # --- Take the best combination seen anywhere during the search ---
     # Coordinate descent only ever varies one parameter at a time relative to
@@ -1706,38 +1933,6 @@ def optimize(method, **kwargs):
                 f"(loss {best_loss:.6f}) is already the best of {len(history)} "
                 f"evaluated combinations -- keeping it."
             )
-
-    # log("\n>_ Refining best parameters with small grid search.")
-    # if refine_params != 0:
-    #     for step in final_steps:
-    #         from itertools import product
-    #         refine_indices = param_order[:refine_params] if refine_params > 0 else param_order
-    #         param_ranges = []
-    #         for i in range(len(best_params)):
-    #             if i in refine_indices:
-    #                 vals = [
-    #                     max(bounds[i][0], min(bounds[i][1], best_params[i] + delta))
-    #                     for delta in [-step, 0, step]
-    #                 ]
-    #                 param_ranges.append(sorted(set(vals)))
-    #             else:
-    #                 # Only keep the current value for non-refined params
-    #                 param_ranges.append([best_params[i]])
-    #         # log(f" Refinement grid for step {step}: {param_ranges}")
-    #         for candidate in product(*param_ranges):
-    #             candidate = list(candidate)
-    #             if tuple(candidate) in history:
-    #                 loss = history[tuple(candidate)]
-    #             else:
-    #                 loss, result = evaluate_candidate(candidate, use_timeout=False)
-    #                 history[tuple(candidate)] = loss
-    #                 all_results.extend(result)
-    #             if loss < best_loss:
-    #                 # print(f"    Improved: {candidate} Loss: {loss:.6f}")
-    #                 best_loss = loss
-    #                 best_params = candidate
-    #                 improved = True
-    # log(f"\nBest parameters after refinement: {best_params}, Loss: {best_loss:.6f}")
 
     params_keys = list(method_params[method].keys())
     best_params = {params_keys[i]: best_params[i] for i in range(len(best_params))}
@@ -1801,7 +1996,27 @@ def process_file(values=None, **kwargs):
     method = kwargs.get("method", "White-top-hats")
 
     if integers:
-        values = [int(x) for x in values]
+        # Coerce per parameter, not with a blanket int() over the whole
+        # vector. The integer-typed parameters (win_size_x, cycles, fwhm,
+        # ...) get fed into range()/np.zeros() sizing downstream and raise
+        # TypeError on a float, but the float-typed ones must keep their
+        # fractional part. Circularly-symmetric's `smooth` is the clear
+        # case: it is a continuous UnivariateSpline smoothing factor
+        # (replicate_bgcsym2 uses it as s=smooth*len(bin_centers)) whose
+        # default is 0.1, so a blanket int() collapsed every fractional
+        # value to 0 -- the 0.1 optimization step became a no-op that
+        # scored a dozen distinct `smooth` values against the identical
+        # smooth=0 background, and the winning loss was measured at a
+        # different `smooth` than QuadrantFolder.applyBackgroundSubtraction
+        # (which does not cast) then applied.
+        #
+        # `isinstance(default, int)` is the same type test
+        # _resolve_initial_params and _stratified_candidate_params use, so
+        # all three agree on which parameters are integral.
+        values = [
+            int(v) if isinstance(d, int) else float(v)
+            for d, v in zip(method_params[method].values(), values)
+        ]
     else:
         values = [float(x) for x in values]
 

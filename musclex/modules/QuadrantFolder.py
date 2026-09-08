@@ -254,6 +254,15 @@ class QuadrantFolder:
         # votes on the fingerprint (it is not in _NON_FINGERPRINT_KEYS), so
         # changing the seed correctly invalidates the _folded.tif fast path.
         "initial_params",
+        # Optimizer mode: a per-run input like initial_params above, and
+        # excluded from the pickle for the same reason -- a one-off
+        # multi_start=true run must not linger in the cached info and
+        # silently re-enable itself for a later run whose settings file
+        # omits the key.
+        "multi_start",
+        # RNG seed for multi_start's candidate screening -- a per-run input
+        # like the two above, excluded from the pickle for the same reason.
+        "multi_start_seed",
         # Runtime UI-only preference
         "persist_evaluation_baseline",
         "persist_synthetic_data",
@@ -2006,15 +2015,40 @@ class QuadrantFolder:
             # qfsettings.json lets a run start elsewhere, e.g. to measure the
             # spread of the search over different starting points.
             "initial_params": self.info.get("initial_params", None),
+            # Multi-start search (qfsettings.json "multi_start"). False -- the
+            # default -- runs the single coordinate search from initial_params
+            # exactly as before. True screens several stratified candidate
+            # starting points and refines the best few, trading runtime for
+            # robustness when the search is sensitive to where it starts.
+            "multi_start": self.info.get("multi_start", False),
+            # Seed for multi_start's candidate sampling (qfsettings.json
+            # "multi_start_seed"). None -- the default -- samples the
+            # candidate starting points randomly on every run. An integer
+            # makes the sample reproducible, so every image in a dataset is
+            # screened from the identical starting points and the spread in
+            # the results reflects the images rather than the draw.
+            "multi_start_seed": self.info.get("multi_start_seed", None),
         }
 
     def _values_from_params(self, method, params):
-        param_keys = list(method_params[method].keys())
-        ordered_values = [None] * len(param_keys)
-        for idx, key in enumerate(param_keys):
-            pos = method_order[method].index(idx)
-            ordered_values[pos] = params[key]
-        return ordered_values
+        # param_keys = list(method_params[method].keys())
+        # ordered_values = [None] * len(param_keys)
+        # for idx, key in enumerate(param_keys):
+        #     pos = method_order[method].index(idx)
+        #     ordered_values[pos] = params[key]
+        # return ordered_values
+        """Ordered value list for ``process_file`` / ``_build_method_params``.
+
+        Plain ``method_params`` key order -- the same order those two use to
+        zip a value list back into a params dict. It must NOT be permuted by
+        ``method_order``: that is the *refinement* order the coordinate
+        search visits parameters in, and it may repeat or omit indices, so
+        indexing into it produced a vector in no meaningful order at all --
+        silently misordered for Roving Window and Smoothed-BoxCar, and an
+        IndexError for Circularly-symmetric, whose method_order maps a
+        parameter index past the end of the list.
+        """
+        return [params[key] for key in method_params[method].keys()]
 
     def _normalize_params(self, method, cfg_params):
         params = {}
@@ -2799,17 +2833,8 @@ class QuadrantFolder:
             "mean_metric_values": self.info.get("mean_metric_values", None),
             "metric_weights": self.info.get("metric_weights", None),
         }
-        # DIAG (temporary): capture the loss optimize() minimized against
-        # (set in _optimize_background, still sitting in result_bg["loss"]
-        # at this point) before it's overwritten below, so it can be
-        # compared against evaluateResult's independently-computed loss.
-        optimizer_loss = self.info["result_bg"].get("loss", None)
         eval_result = evaluate_loss(**kwargs, return_details=True)
         self.info["result_bg"]["loss"] = eval_result.get("loss", None)
-        print(
-            f"[DIAG] {self.img_name}: optimizer-minimized loss = {optimizer_loss}, "
-            f"evaluateResult reported loss = {self.info['result_bg']['loss']}"
-        )
         self.info["result_bg"]["metrics_normalized"] = eval_result.get(
             "metrics_normalized", {}
         )

@@ -26,12 +26,12 @@ method_bounds = {
     },
     "Smoothed-Gaussian": {
         "fwhm": [2, 150],  # in pixels
-        "cycles": [2, 2000],
+        "cycles": [2, 500],
     },
     "Smoothed-BoxCar": {
         "boxcar_x": [2, 150],
         "boxcar_y": [2, 150],
-        "cycles": [5, 2000],
+        "cycles": [5, 500],
     },
 }
 
@@ -67,21 +67,34 @@ method_params = {
     # multiple parameters
     "Roving Window": {
         "tension": 1,  # must be 1 <= t <= 5 (3 is a cubic spline)
-        "win_size_x": 15,  # in pixels
-        "win_size_y": 15,  # in pixels
-        "win_sep_x": 10,  # in pixels
-        "win_sep_y": 10,  # in pixels
+        "win_size_x": 10,  # in pixels
+        "win_size_y": 10,  # in pixels
+        "win_sep_x": 40,  # in pixels
+        "win_sep_y": 40,  # in pixels
         "smooth": 0,
         "cirmin": 0,
         "cirmax": 25,  # in %
     },
     "Smoothed-Gaussian": {
         "fwhm": 15,  # in pixels
-        "cycles": 250,
+        "cycles": 150,
     },
     "Smoothed-BoxCar": {
         "boxcar_x": 15,
         "boxcar_y": 15,
-        "cycles": 250,
+        "cycles": 150,
+    },
+}
+
+
+# Parameters whose multi-start candidate value must mirror another
+# parameter's draw, as {method: {follower: leader}}. Roving Window's window
+# is kept square: drawing x and y independently lets a candidate start from a
+# strongly anisotropic window, which is rarely what a background wants, and it
+# doubles the space the screening has to cover with the same handful of draws.
+method_tied_params = {
+    "Roving Window": {
+        "win_size_y": "win_size_x",
+        "win_sep_y": "win_sep_x",
     },
 }

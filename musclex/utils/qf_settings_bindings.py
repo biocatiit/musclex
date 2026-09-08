@@ -148,7 +148,12 @@ QF_SPECIAL_KEYS = frozenset(
 # bg_search/background_search_utils.py::method_params otherwise fixes --
 # either flat ({"tophat": 40}) or keyed by method
 # ({"White-top-hats": {"tophat": 40}}) -- so the same search can be run
-# from several seeds to measure its spread.
+# from several seeds to measure its spread. 'multi_start' (default False)
+# switches that same search to screen several stratified starting points
+# and refine the best few instead of trusting the one seed.
+# 'multi_start_seed' (default None = random) seeds that stratified
+# sampling, so a whole dataset can be screened from an identical set of
+# starting points instead of a fresh random one per image.
 # These have no GUI widget, so the GUI load-path skips them, but
 # headless still applies them via getFlags() -> flags.update(qfsettings.json).
 QF_SKIP_KEYS = frozenset(
@@ -179,6 +184,8 @@ QF_SKIP_KEYS = frozenset(
         "sigma_y_div",
         "save_patterns",
         "initial_params",
+        "multi_start",
+        "multi_start_seed",
     }
 )
 
