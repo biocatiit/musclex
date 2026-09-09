@@ -303,7 +303,11 @@ class EquatorImage:
         """
         self.parent.statusPrint("Calculating Rmin...")
         if "fixed_rmin" in self.info:
-            self.info["rmin"] = self.info["fixed_rmin"]
+            if self.info.get("rmin") != self.info["fixed_rmin"]:
+                self.info["rmin"] = self.info["fixed_rmin"]
+                self.removeInfo(
+                    "int_area"
+                )  # Remove integrated area from info dict to make it, the histogram, and the hulls be re-calculated
             print("R-min is fixed as " + str(self.info["rmin"]))
             return
 
