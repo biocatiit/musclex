@@ -749,8 +749,12 @@ def replicate_bgwsrt2(
     for j in range(nrast):
         valid_indices = np.where(b[j * npix : (j + 1) * npix] > -1.0e30)[0]
         if len(valid_indices) > 1:
+            # FITPACK requires m > k, and only supports k <= 5. A large
+            # window separation leaves few sampled points per row, so the
+            # requested degree (tension) has to be clamped to fit them.
+            k = max(1, min(int(tens), 5, len(valid_indices) - 1))
             spline = UnivariateSpline(
-                valid_indices, b[j * npix + valid_indices], s=smoo, k=tens
+                valid_indices, b[j * npix + valid_indices], s=smoo, k=k
             )
             b[j * npix : (j + 1) * npix] = spline(np.arange(npix))
 
@@ -759,8 +763,9 @@ def replicate_bgwsrt2(
     for i in range(npix):
         valid_indices = np.where(b_transposed[i * nrast : (i + 1) * nrast] > -1.0e30)[0]
         if len(valid_indices) > 1:
+            k = max(1, min(int(tens), 5, len(valid_indices) - 1))
             spline = UnivariateSpline(
-                valid_indices, b_transposed[i * nrast + valid_indices], s=smoo, k=tens
+                valid_indices, b_transposed[i * nrast + valid_indices], s=smoo, k=k
             )
             b_transposed[i * nrast : (i + 1) * nrast] = spline(np.arange(nrast))
     b[:] = b_transposed.reshape(npix, nrast).T.flatten()

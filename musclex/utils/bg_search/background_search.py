@@ -1,5 +1,6 @@
 import os
 import json
+import traceback
 import cv2
 import numpy as np
 from scipy.signal import find_peaks, peak_widths
@@ -1379,7 +1380,18 @@ def log(msg):
 
 def optimize_mp_wrapper(method, **kwargs):
     # top‑level function → picklable by multiprocessing
-    return optimize(method=method, **kwargs)
+    try:
+        return optimize(method=method, **kwargs)
+    except Exception:
+        # Some exceptions raised in a worker cannot be pickled back to the
+        # parent (scipy's dfitpack.error, for one, lives in a module that
+        # cannot be imported by name), which turns any such failure into an
+        # opaque MaybeEncodingError with the real traceback lost. Re-raise
+        # as a plain RuntimeError carrying the formatted traceback instead.
+        raise RuntimeError(
+            f"Background optimization failed for method {method!r}:\n"
+            + traceback.format_exc()
+        ) from None
 
 
 def _resolve_initial_params(method, overrides):
@@ -1847,6 +1859,7 @@ def optimize(method, **kwargs):
                 loss = history[key]
                 log(f"[MULTI-START] candidate {i}: {seed} -> loss={loss:.6f} (from history cache)")
             else:
+                log(f"[MULTI-START] candidate {i}: {seed} -> evaluating...")
                 loss, result = evaluate_candidate(seed, use_timeout=True)
                 history[key] = loss
                 all_results.extend(result)
