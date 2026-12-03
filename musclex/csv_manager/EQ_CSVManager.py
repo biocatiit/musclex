@@ -423,3 +423,10 @@ class EQ_CSVManager:
         :return:
         """
         self.dataframe2 = self.dataframe2[self.dataframe2["Filename"] != file_name]
+
+    def sortCSV(self):
+        for filename in (self.filename, self.filename2):
+            if exists(filename):
+                dataframe = pd.read_csv(filename)
+                dataframe.sort_values(by="Filename", inplace=True)
+                dataframe.to_csv(filename, index=False)

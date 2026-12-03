@@ -138,6 +138,25 @@ def test_container_only_hdf5_loads_every_frame_without_parent_directory(tmp_path
     assert manager.current_frame_idx == 1
 
 
+def test_opening_unreadable_hdf5_reports_clear_error(tmp_path, monkeypatch):
+    selected_path = tmp_path / "broken_master.h5"
+    selected_path.write_bytes(b"not an HDF5 file")
+
+    def unsupported_by_fabio(_path):
+        raise OSError("Fabio could not identify the file")
+
+    monkeypatch.setattr(file_manager.fabio, "open", unsupported_by_fabio)
+
+    manager = file_manager.FileManager()
+    with pytest.raises(
+        ValueError,
+        match="No readable image frames found in HDF5 file",
+    ):
+        manager.set_from_file(str(selected_path))
+
+    assert manager.current_image is None
+
+
 def test_hdf5_auto_selection_ignores_detector_calibration_images(tmp_path):
     master_path = tmp_path / "detector_master.h5"
     with file_manager.h5py.File(master_path, "w") as master:

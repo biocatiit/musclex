@@ -723,6 +723,8 @@ class ImageMaskDialog(QDialog):
             print("No image data available for drawing mask.")
             return
 
+        self._sync_threshold_masks_to_tool()
+
         # Hide the static preview while editing so the canvas gets the
         # available vertical space and is not clipped beneath it.
         self.imageLabel.hide()
@@ -732,7 +734,8 @@ class ImageMaskDialog(QDialog):
         # Expand the parent dialog to accommodate the editor and its controls.
         self.setMinimumSize(1450, 850)
         self.resize(max(self.width(), 1450), max(self.height(), 850))
-        self.maskTool.show()
+        self.imageLayout.activate()
+        self.maskTool.viewer.canvas.draw()
 
     def _run_drawmask_command(self):
         """Persist the embedded editor mask in the existing EDF format."""

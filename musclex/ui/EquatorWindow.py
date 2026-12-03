@@ -2283,6 +2283,20 @@ class EquatorWindow(QMainWindow):
             self.navImg.reset_process_folder_text()
             self.navFit.reset_process_folder_text()
 
+        csv_managers = []
+        if self.csvManager is not None:
+            csv_managers.append(self.csvManager)
+        csv_managers.extend(
+            manager
+            for manager in self.batchCsvManagers.values()
+            if manager is not self.csvManager
+        )
+        for manager in csv_managers:
+            try:
+                manager.sortCSV()
+            except Exception as e:
+                print(f"Failed to sort summary CSV: {e}")
+
         # Clear reference after shutdown
         self.processExecutor = None
         self.batchCsvManagers.clear()
