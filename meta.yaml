@@ -1,5 +1,5 @@
 {% set name = "musclex" %}
-{% set version = "2.2.1-beta" %}
+{% set version = "2.2.1" %}
 
 package:
   name: {{ name|lower }}
