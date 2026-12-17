@@ -1428,7 +1428,14 @@ class FileManager:
                 self.current_image_name = self.names[self.current]
             else:
                 self.current_image_name = fname
-        img = load_image_via_spec(self.dir_path, fname, source)
+        try:
+            img = load_image_via_spec(self.dir_path, fname, source)
+        except Exception as e:
+            if ftype == "h5" and self.current_h5_nframes == 0:
+                raise ValueError(
+                    f"No readable image frames found in HDF5 file: {fpath}"
+                ) from e
+            raise
         self.current_image = img
         self.current_file_type = ftype
         return img
