@@ -488,7 +488,7 @@ if __name__ == "__main__":
         "sigmoid": 0.0,
         "no_cache": True,
         "orientation_model": 0,
-        "fold_image": False,
+        "fold_bg_image": False,
     }
     settingsPT = {
         "boxes": {"box1": ((200, 800), (500, 600))},
@@ -596,11 +596,11 @@ if __name__ == "__main__":
             mode="qf",
             settings=settingsQF,
             pickledir=os.path.join(
-                os.path.dirname(__file__), "pt", "tmp_verify_settingsQF"
+                os.path.dirname(__file__), "qf", "tmp_verify_settingsQF"
             ),
             inputpath=inpath,
             compdir=os.path.join(
-                os.path.dirname(__file__), "pt", "test_pickles_settingsQF"
+                os.path.dirname(__file__), "qf", "test_pickles_settingsQF"
             ),
             testrecord=False,
         )
@@ -608,11 +608,11 @@ if __name__ == "__main__":
             mode="dc",
             settings=settingsDC,
             pickledir=os.path.join(
-                os.path.dirname(__file__), "pt", "tmp_verify_settingsDC"
+                os.path.dirname(__file__), "dc", "tmp_verify_settingsDC"
             ),
             inputpath=inpath,
             compdir=os.path.join(
-                os.path.dirname(__file__), "pt", "test_pickles_settingsDC"
+                os.path.dirname(__file__), "dc", "test_pickles_settingsDC"
             ),
             testrecord=False,
         )

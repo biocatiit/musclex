@@ -1,7 +1,7 @@
 Processing Summary
 ==================
-Time: 2026-12-15 14:28:28
-Directory: /home/harsh/Desktop/musclex-latest/musclex/musclex/tests/testImages/EIGERimages
+Time: 2026-12-15 17:12:25
+Directory: /home/harsh/Desktop/musclex-latest/musclex/musclex/tests/testImages/MARimages
 
 Total processed: 2
 Successful (first attempt): 2
