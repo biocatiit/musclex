@@ -178,8 +178,8 @@ Once the Mac OS App Bundle has been built by PyInstaller, you can use **Packages
 See [Using Packages to create an installer for distributing macOS apps outside of the Mac App Store][2] for reference. 
 
 
+
 [1]:https://el-tramo.be/blog/fancy-dmg/  
 [2]:https://www.appcoda.com/packages-macos-apps-distribution/ 
-
 
 

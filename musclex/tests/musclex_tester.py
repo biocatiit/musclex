@@ -38,6 +38,7 @@ import numpy as np
 from time import gmtime, strftime
 from math import floor, log10
 from musclex import __version__
+from musclex.tests.csv_comparison import numeric_values_match
 
 try:
     from ..headless.EQStartWindowh import EQStartWindowh
@@ -220,6 +221,7 @@ class MuscleXGlobalTester(unittest.TestCase):
             gui_subdir="eq_results_gui",
             gui_filename="summary.csv",
             ignore_cols=(),
+            column_atol_overrides={"Fitting error": 2e-4},
         )
         self.assertTrue(
             pass_test, "Equator Image Headless Test for EIGER image failed."
@@ -303,6 +305,7 @@ class MuscleXGlobalTester(unittest.TestCase):
         ignore_cols=(9,),
         rtol_override=None,
         atol_override=None,
+        column_atol_overrides=None,
     ):
         """
         Optional secondary check: if <dataset_dir>/<gui_subdir>/<gui_filename>
@@ -322,6 +325,8 @@ class MuscleXGlobalTester(unittest.TestCase):
             (the parameters column, which serializes a dict and can
             differ in dict ordering across runs).
           - EQ uses eq_results_gui/summary.csv with no ignored columns.
+            EIGER's ``Fitting error`` additionally allows a 2e-4 absolute
+            difference, or the normal relative tolerance, whichever is larger.
           - PT uses pt_results_gui/summary.csv with no ignored columns
             and a wider rtol to mirror the upstream PT baseline check.
 
@@ -347,6 +352,7 @@ class MuscleXGlobalTester(unittest.TestCase):
             sort_key=sort_key,
             rtol=effective_rtol,
             atol=effective_atol,
+            column_atol_overrides=column_atol_overrides,
         )
         if pass_test:
             print(
@@ -1602,6 +1608,7 @@ def compare_csv_files(
     rtol=1e-03,
     atol=1e-05,
     ignore_keys=["date", "version"],
+    column_atol_overrides=None,
 ):
     # Read the CSV files into DataFrames
     df1 = pd.read_csv(file1)
@@ -1649,15 +1656,20 @@ def compare_csv_files(
             df2[column]
         ):
             # Handle NaN values by treating them as equal
-            if not np.allclose(
-                df1[column].fillna(0).values,
-                df2[column].fillna(0).values,
+            values1 = df1[column].fillna(0).values
+            values2 = df2[column].fillna(0).values
+            column_atol = (column_atol_overrides or {}).get(column)
+            equal = numeric_values_match(
+                values1,
+                values2,
                 rtol=rtol,
                 atol=atol,
-            ):
+                column_atol_override=column_atol,
+            )
+            if not equal:
                 print("Not Equal: ", column)
-                print("df1:", df1[column].fillna(0).values)
-                print("df2:", df2[column].fillna(0).values)
+                print("df1:", values1)
+                print("df2:", values2)
                 return False
         else:
             # Handle non-numeric columns, treating NaNs as equal

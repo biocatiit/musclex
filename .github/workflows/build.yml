@@ -180,13 +180,13 @@ jobs:
         run: |
           VERSION=$(python -c "from musclex import __version__; print(__version__)")
           ARCH="${{ matrix.arch }}"
+          DMG_PATH="dist/musclex-${VERSION}-macOS-${ARCH}.dmg"
+          VOLUME_PATH="/Volumes/MuscleX ${VERSION}"
           
           # Clean up any previous DMG temp folder or mounted volumes
           rm -rf dist/dmg_temp
-          hdiutil detach "/Volumes/MuscleX ${VERSION}" 2>/dev/null || true
-          
-          # Wait a bit for system to release resources
-          sleep 2
+          hdiutil detach -force "${VOLUME_PATH}" 2>/dev/null || true
+          trap 'rm -rf dist/dmg_temp' EXIT
           
           # Create temp folder and copy files
           mkdir -p dist/dmg_temp
@@ -196,12 +196,23 @@ jobs:
           # Sync to ensure all writes are complete
           sync
           
-          # Create DMG
-          hdiutil create -volname "MuscleX ${VERSION}" -srcfolder dist/dmg_temp -ov -format UDZO "dist/musclex-${VERSION}-macOS-${ARCH}.dmg"
-          
-          
-          # Clean up
-          rm -rf dist/dmg_temp
+          # hdiutil can transiently fail while macOS releases a disk-image resource.
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "MuscleX ${VERSION}" -srcfolder dist/dmg_temp -ov -format UDZO "${DMG_PATH}"; then
+              break
+            else
+              status=$?
+            fi
+
+            if [ "${attempt}" -eq 3 ]; then
+              echo "DMG creation failed after ${attempt} attempts."
+              exit "${status}"
+            fi
+
+            echo "DMG creation attempt ${attempt} failed; releasing the volume and retrying."
+            hdiutil detach -force "${VOLUME_PATH}" 2>/dev/null || true
+            sleep "$((attempt * 5))"
+          done
       
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

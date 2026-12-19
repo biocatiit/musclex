@@ -36,7 +36,7 @@ import fabio
 import h5py
 
 # from ..ui.pyqt_utils import *
-from .hdf5_manager import loadFile
+from .hdf5_manager import _hdf5_dataset_frames, loadFile
 from PySide6.QtWidgets import QMessageBox
 from concurrent.futures import ProcessPoolExecutor
 import hashlib
@@ -254,7 +254,10 @@ def getImgFiles(fullname, headless=False):
         if fileList is None or not fileList or None in fileList:
             infMsg = QMessageBox()
             infMsg.setText("Error opening file: " + fullname)
-            infMsg.setInformativeText("File is not a valid HDF5 file or corrupted.")
+            infMsg.setInformativeText(
+                "The file may be invalid or corrupted, or it may be a master file "
+                "with an unavailable external data link."
+            )
             infMsg.setStandardButtons(QMessageBox.Ok)
             infMsg.setIcon(QMessageBox.Information)
             infMsg.exec_()
@@ -276,20 +279,14 @@ def getImgFiles(fullname, headless=False):
             list_h5_files = os.listdir(dir_path)
             imgList = []
             fileList = [[], []]
+            skipped_h5_files = []
             for f in list_h5_files:
                 _, ext2 = os.path.splitext(str(f))
                 full_file_name = fullPath(dir_path, f)
                 if ext2.lower() in HDF5_EXTENSIONS:
                     file_loader = loadFile(full_file_name)
-                    if file_loader[0] is None:
-                        infMsg = QMessageBox()
-                        infMsg.setText("Error opening file: " + f)
-                        infMsg.setInformativeText(
-                            "File is not a valid HDF5 file, is corrupted, or is an empty HDF5 Master file.  Skipping."
-                        )
-                        infMsg.setStandardButtons(QMessageBox.Ok)
-                        infMsg.setIcon(QMessageBox.Information)
-                        infMsg.exec_()
+                    if not file_loader or file_loader[0] is None:
+                        skipped_h5_files.append(f)
                         continue
                     if len(file_loader[0]) == 1:
                         if (
@@ -302,6 +299,19 @@ def getImgFiles(fullname, headless=False):
                         fileList[1].append(file_loader[1][0])
                         if full_file_name == fullname:
                             filename_index = file_loader[0][0]
+            if skipped_h5_files:
+                infMsg = QMessageBox()
+                infMsg.setText(
+                    f"{len(skipped_h5_files)} HDF5 file(s) could not be loaded and were skipped."
+                )
+                infMsg.setInformativeText(
+                    "These files may be invalid or corrupted, or may be master files "
+                    "with missing external data links:\n"
+                    + "\n".join(skipped_h5_files)
+                )
+                infMsg.setStandardButtons(QMessageBox.Ok)
+                infMsg.setIcon(QMessageBox.Information)
+                infMsg.exec_()
             imgList.sort()
     else:
         fileList = os.listdir(dir_path)
@@ -383,14 +393,51 @@ def isHdf5(fileName):
 
 def ifHdfReadConvertless(fileName, img):
     """
-    Check if a file name is an hdf5 file
-    and convert it to be directly readable without converting to tiff
-    :param fileName, img: (str), (array)
-    :return: img converted
+    Normalize detector data after reading it from HDF5 or TIFF.
+
+    Some detector files use the maximum value of an unsigned integer type as
+    the invalid/dead-pixel marker.  Handle both common cases before converting
+    to a signed type:
+
+      * uint16: 65535 -> -1
+      * uint32: 4294967295 -> -1
+
+    The uint16/uint32 handling is intentionally applied to TIFF as well as
+    HDF5, so a directly opened detector TIFF behaves the same as the same
+    detector image stored in an HDF5 dataset.
+
+    For other HDF5 numeric types, retain the previous MuscleX behavior of
+    converting to int32.  Other TIFF types are left unchanged.
+
+    :param fileName: source/display filename
+    :param img: numpy-compatible image array
+    :return: normalized image array
     """
+    if img is None:
+        return img
+
+    img = np.asarray(img)
+
+    # Handle unsigned 16-bit detector images (HDF5 or TIFF).
+    if img.dtype.kind == "u" and img.dtype.itemsize == 2:
+        bad_value = np.iinfo(img.dtype).max
+        bad_pixels = img == bad_value
+        img = img.astype(np.int32, copy=True)
+        img[bad_pixels] = -1
+        return img
+
+    # Handle unsigned 32-bit detector images without overflowing int32.
+    if img.dtype.kind == "u" and img.dtype.itemsize == 4:
+        bad_value = np.iinfo(img.dtype).max
+        bad_pixels = img == bad_value
+        img = img.astype(np.int64, copy=True)
+        img[bad_pixels] = -1
+        return img
+
+    # Preserve the old HDF5 behavior for other dtypes.
     if isHdf5(fileName):
         img = img.astype(np.int32)
-        img[img == 4294967295] = -1
+
     return img
 
 
@@ -569,13 +616,27 @@ def _h5_nframes(path):
         except Exception:
             pass
         return n, shape
-    except Exception as e:
-        _write_error_log(
-            os.path.dirname(path),
-            f"Could not open HDF5 file (skipped during scan): {path}",
-            e,
-        )
-        return 0, None
+    except Exception:
+        try:
+            with h5py.File(path, "r") as h5_file:
+                dataset_specs, shape = _hdf5_dataset_frames(path)
+                if dataset_specs:
+                    return len(dataset_specs), shape
+        except Exception:
+            pass
+
+        # A valid HDF5 file may exist without containing a detector image stack.
+        # Only treat it as a scan error when the file itself is unreadable.
+        try:
+            with h5py.File(path, "r") as _:
+                return 0, None
+        except Exception as e:
+            _write_error_log(
+                os.path.dirname(path),
+                f"Could not open HDF5 file (skipped during scan): {path}",
+                e,
+            )
+            return 0, None
 
 
 def _tiff_size(path):
@@ -602,85 +663,6 @@ def _tiff_size(path):
     return None
 
 
-def _hdf5_dataset_frames(path, dataset_path=None):
-    """Return loader specs for the most likely 2-D detector dataset in *path*.
-
-    AreaDetector files used by Diamond commonly store data as
-    ``scan dimensions × height × width``. Fabio sees the leading scan dimension
-    as one frame, so flatten those leading dimensions explicitly. When
-    ``dataset_path`` is supplied, use that dataset instead of applying the
-    detector-dataset heuristic.
-    """
-    candidates = []
-    try:
-        with h5py.File(path, "r") as h5_file:
-            if dataset_path is not None:
-                dataset = h5_file.get(dataset_path)
-                if not isinstance(dataset, h5py.Dataset):
-                    return [], None
-                if dataset.dtype.kind not in "iuf":
-                    return [], None
-                shape = tuple(int(value) for value in dataset.shape)
-                if len(shape) < 2 or min(shape[-2:]) < 1:
-                    return [], None
-                frame_count = int(np.prod(shape[:-2])) if len(shape) > 2 else 1
-                specs = [
-                    ("h5_dataset", path, dataset_path, frame_index)
-                    for frame_index in range(frame_count)
-                ]
-                return specs, shape[-2:]
-
-            def collect(name, obj):
-                if not isinstance(obj, h5py.Dataset) or obj.dtype.kind not in "iuf":
-                    return
-                shape = tuple(int(value) for value in obj.shape)
-                if len(shape) < 2 or min(shape[-2:]) < 64:
-                    return
-                # Eiger master files keep calibration arrays locally while
-                # detector frames are exposed through external links. h5py's
-                # visititems() does not follow those links, so without this
-                # guard a 0/1 flatfield or pixel mask can be mistaken for the
-                # image dataset. Returning no candidate lets the established
-                # Fabio loader follow the master/data relationship instead.
-                path_parts = {
-                    part.lower().replace("-", "_") for part in name.split("/")
-                }
-                auxiliary_parts = {
-                    "flatfield",
-                    "flat_field",
-                    "pixel_mask",
-                    "mask",
-                    "bad_pixel_mask",
-                    "gain",
-                    "gain_map",
-                    "validity",
-                    "quality",
-                }
-                if path_parts & auxiliary_parts:
-                    return
-                frame_count = int(np.prod(shape[:-2])) if len(shape) > 2 else 1
-                data_name = os.path.basename(name).lower()
-                score = (
-                    data_name in ("data", "image", "images", "detector_data"),
-                    frame_count,
-                    shape[-2] * shape[-1],
-                )
-                candidates.append((score, name, shape, frame_count))
-
-            h5_file.visititems(collect)
-    except (KeyError, OSError, RuntimeError, ValueError):
-        return [], None
-
-    if not candidates:
-        return [], None
-    _score, dataset_path, shape, frame_count = max(candidates, key=lambda item: item[0])
-    specs = [
-        ("h5_dataset", path, dataset_path, frame_index)
-        for frame_index in range(frame_count)
-    ]
-    return specs, shape[-2:]
-
-
 def scan_referenced_images(paths, progress_dict=None):
     """Expand image files referenced by a NeXus manifest into XV loader specs."""
     entries = []
@@ -703,8 +685,12 @@ def scan_referenced_images(paths, progress_dict=None):
             if progress_dict is not None:
                 progress_dict["h5_done"] = h5_done
             if not frame_specs:
-                if progress_dict is not None:
-                    progress_dict.setdefault("skipped_files", []).append(path)
+                try:
+                    with h5py.File(path, "r"):
+                        pass
+                except Exception:
+                    if progress_dict is not None:
+                        progress_dict.setdefault("skipped_files", []).append(path)
                 continue
             start = len(entries)
             for frame_index, spec in enumerate(frame_specs):
@@ -837,8 +823,12 @@ def scan_directory_images_cached(
 
         for (base, ext, path), (nframes, shape) in zip(h5_files, nframes_shape_list):
             if nframes <= 0:
-                if progress_dict is not None:
-                    progress_dict.setdefault("skipped_files", []).append(path)
+                try:
+                    with h5py.File(path, "r"):
+                        pass
+                except Exception:
+                    if progress_dict is not None:
+                        progress_dict.setdefault("skipped_files", []).append(path)
                 continue
             if shape is not None:
                 h5_shapes[path] = shape
@@ -887,7 +877,8 @@ def load_image_via_spec(file_path, display_name, source):
     """
     Load an image array given a loader spec entry from GUI `fileList[1]`.
     - source can be ndarray, ("tiff", abs_path), or ("h5", abs_path, frame_idx)
-    Applies ifHdfReadConvertless using display_name to handle HDF sentinel values.
+    Applies ifHdfReadConvertless to normalize unsigned detector sentinel values
+    for HDF5 and directly opened TIFF images.
     """
     if isinstance(source, np.ndarray):
         img = source
@@ -1437,7 +1428,14 @@ class FileManager:
                 self.current_image_name = self.names[self.current]
             else:
                 self.current_image_name = fname
-        img = load_image_via_spec(self.dir_path, fname, source)
+        try:
+            img = load_image_via_spec(self.dir_path, fname, source)
+        except Exception as e:
+            if ftype == "h5" and self.current_h5_nframes == 0:
+                raise ValueError(
+                    f"No readable image frames found in HDF5 file: {fpath}"
+                ) from e
+            raise
         self.current_image = img
         self.current_file_type = ftype
         return img
